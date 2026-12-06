@@ -195,6 +195,10 @@
     flex: none;
   }
   .play svg { width: 10px; height: 10px; fill: currentColor; }
+  .sound { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 3px; background: transparent; color: var(--ink); cursor: pointer; display: grid; place-items: center; flex: none; }
+  .sound[hidden] { display: none; }
+  .sound:hover { border-color: var(--ink); }
+  .sound svg { width: 14px; height: 12px; fill: currentColor; }
   .time { font-family: var(--font-mono); font-size: 11px; color: var(--ink-soft); white-space: nowrap; min-width: 104px; text-align: right; }
 
   input[type=range] {
@@ -261,6 +265,13 @@
   .seg.big { display: grid; grid-template-columns: repeat(4, 1fr); }
   .seg.big button { font-size: 13px; padding: 8px 6px; font-weight: 500; }
 
+  .track-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink); }
+  .wave { position: relative; margin-top: 10px; height: 52px; cursor: pointer; }
+  .wave canvas { display: block; width: 100%; height: 100%; }
+  .wave .head { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--ink); opacity: 0.45; pointer-events: none; }
+  .nudge { display: flex; justify-content: space-between; margin-top: 4px; }
+  .wave-note { margin-top: 2px; }
+  .wave-note + .row { margin-top: 10px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .chip { display: inline-flex; align-items: center; background: var(--bg); border-radius: 2px; }
   .chip button { font: inherit; font-size: 12px; color: var(--ink); background: none; border: 0; padding: 5px 3px 5px 9px; cursor: pointer; }
@@ -392,6 +403,7 @@
     <button class="play" id="play" aria-label="Pause"></button>
     <input type="range" id="scrub" min="0" max="1" step="0.0001" value="0" aria-label="Time">
     <span class="time" id="time">0.00s / 0.00s</span>
+    <button class="sound" id="sound" aria-label="Sound on" title="Sound on or off" hidden></button>
   </div>
 </div>
 
@@ -406,7 +418,7 @@
 
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js';
-import { Output, Mp4OutputFormat, BufferTarget, CanvasSource, canEncodeVideo } from 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm';
+import { Output, Mp4OutputFormat, BufferTarget, CanvasSource, AudioBufferSource, canEncodeVideo, canEncodeAudio, QUALITY_HIGH } from 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm';
 import { GIFEncoder, quantize, applyPalette } from 'https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm';
 import Sortable from 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/+esm';
 
@@ -457,6 +469,8 @@ const DEFAULTS = {
   ratio: '4:5',
   ground: '#0b0b0b',
   bpm: 98,
+  musicLoop: 'bars',
+  musicEnd: 'cut',
   title: '',
   caption: '',
   titleAt: 'end',
@@ -674,7 +688,7 @@ function fills(m) {
 
 // ── Families ───────────────────────────────────────
 // Each family turns the media and its settings into a timeline:
-// layout() returns { duration, update(t) -> { ground? }, hide() }.
+// layout() returns { duration, tail?, update(t) -> { ground? }, hide() }. tail is the still hold at the end, in seconds.
 
 // Neighbours should differ: no same piece side by side, and colours that contrast.
 function mixAssign(n, cols, rows, mediaList, leadCell) {
@@ -901,6 +915,7 @@ const FAMILIES = {
 
       return {
         duration,
+        tail: p.ending === 'open' ? 4 * beat - openDur : p.ending === 'reverse' ? 0 : p.hold * beat,
         hide() { tiles.forEach((it) => show(it, false)); },
         update(t) {
           tiles.forEach((it, i) => {
@@ -958,6 +973,7 @@ const FAMILIES = {
       const shots = media.map((m, i) => makeItem(m, 1 + i));
       return {
         duration: lens.reduce((a, b) => a + b, 0),
+        tail: lens[lens.length - 1],
         hide() { shots.forEach((it) => show(it, false)); },
         update(t) {
           let i = starts.findIndex((s, j) => t < s + lens[j]);
@@ -1007,6 +1023,7 @@ const FAMILIES = {
       const vivid = media.map((m) => m.vivid);
       return {
         duration: media.length * cut,
+        tail: cut,
         hide() { pieces.forEach((it) => show(it, false)); },
         update(t) {
           const i = Math.min(media.length - 1, Math.floor(t / cut));
@@ -1092,6 +1109,7 @@ const FAMILIES = {
       });
       return {
         duration: start,
+        tail: p.hold * beat,
         hide() { groups.forEach((g) => g.tiles.forEach((tl) => show(tl.it, false))); },
         update(t) {
           let gi = groups.findIndex((g) => t < g.start + g.dur);
@@ -1184,6 +1202,7 @@ const FAMILIES = {
       const pieces = media.map((m, i) => makeItem(m, 1 + rank[i]));
       return {
         duration,
+        tail: p.ending === 'reverse' ? 0 : p.hold * beat,
         hide() { show(paper, false); pieces.forEach((it) => show(it, false)); },
         update(t) {
           show(paper, p.paper !== 'plain');
@@ -1581,14 +1600,353 @@ function updateOverlay(ground) {
   }
 }
 
+// ── Music: a track, its beats, and the clock ───────
+// With a track loaded, the layouts run on its real beats: layout time is counted in beats,
+// and real time maps onto them through the beats the track actually plays.
+// Beat finder for the Motion tool. Mono samples (about 22 kHz) in; beat times, bars and a good start out.
+// Onset strength from log spectral flux, tempo from autocorrelation with a soft prior around 110 bpm,
+// beats by dynamic programming (Ellis 2007), then a light local straightening so the grid doesn't wobble.
+function findBeats(x, sr) {
+  const N = 1024, hop = Math.round(sr / 100), bins = N / 2;
+  const frames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
+  const fps = sr / hop;
+  if (frames < fps * 4) throw new Error('That track is too short to find a beat in.');
+
+  // Radix-2 FFT tables.
+  const rev = new Uint32Array(N), cos = new Float32Array(N / 2), sin = new Float32Array(N / 2), win = new Float32Array(N);
+  for (let i = 0, bits = Math.log2(N); i < N; i++) {
+    let r = 0;
+    for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b);
+    rev[i] = r;
+    win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
+  }
+  for (let i = 0; i < N / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / N); sin[i] = -Math.sin((2 * Math.PI * i) / N); }
+  const re = new Float32Array(N), im = new Float32Array(N);
+  const fft = () => {
+    for (let size = 2; size <= N; size *= 2) {
+      const half = size / 2, step = N / size;
+      for (let i = 0; i < N; i += size) {
+        for (let j = 0; j < half; j++) {
+          const k = j * step, a = i + j, b = a + half;
+          const tr = re[b] * cos[k] - im[b] * sin[k], ti = re[b] * sin[k] + im[b] * cos[k];
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+  };
+
+  const lowTop = Math.max(2, Math.round((150 * N) / sr));
+  const flux = new Float32Array(frames), low = new Float32Array(frames);
+  let prev = new Float32Array(bins), cur = new Float32Array(bins);
+  for (let f = 0; f < frames; f++) {
+    const o = f * hop;
+    for (let i = 0; i < N; i++) { re[rev[i]] = x[o + i] * win[i]; im[rev[i]] = 0; }
+    fft();
+    let s = 0, l = 0;
+    for (let k = 1; k < bins; k++) {
+      const m = Math.hypot(re[k], im[k]);
+      cur[k] = Math.log1p(100 * m);
+      if (f) s += Math.max(0, cur[k] - prev[k]);
+      if (k <= lowTop) l += m * m;
+    }
+    flux[f] = s; low[f] = l;
+    [prev, cur] = [cur, prev];
+  }
+
+  // Take away the slow swell so only hits are left, then scale to unit spread.
+  const env = new Float32Array(frames);
+  const half = Math.round(fps / 2);
+  let acc = 0;
+  for (let i = 0; i < Math.min(frames, half); i++) acc += flux[i];
+  for (let f = 0; f < frames; f++) {
+    if (f + half < frames) acc += flux[f + half];
+    if (f - half - 1 >= 0) acc -= flux[f - half - 1];
+    const n = Math.min(frames - 1, f + half) - Math.max(0, f - half) + 1;
+    env[f] = Math.max(0, flux[f] - acc / n);
+  }
+  let sd = 0;
+  for (const v of env) sd += v * v;
+  sd = Math.sqrt(sd / frames) || 1;
+  for (let f = 0; f < frames; f++) env[f] /= sd;
+
+  // Tempo: autocorrelation over 50 to 200 bpm, weighted toward 110 bpm a little.
+  const minLag = Math.floor((fps * 60) / 200), maxLag = Math.ceil((fps * 60) / 50);
+  const ac = new Float32Array(maxLag + 2);
+  for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
+    let s = 0;
+    for (let f = lag; f < frames; f++) s += env[f] * env[f - lag];
+    ac[lag] = s / (frames - lag);
+  }
+  let bestLag = minLag, bestScore = -Infinity;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const bpm = (fps * 60) / lag;
+    const w = Math.exp(-0.5 * (Math.log2(bpm / 110) / 0.9) ** 2);
+    if (ac[lag] * w > bestScore) { bestScore = ac[lag] * w; bestLag = lag; }
+  }
+  const [a0, a1, a2] = [ac[bestLag - 1], ac[bestLag], ac[bestLag + 1]];
+  const den = a0 - 2 * a1 + a2;
+  const P = bestLag + (den < 0 ? (0.5 * (a0 - a2)) / den : 0);
+
+  // Beats: each frame's best total score, preferring gaps close to one period.
+  const score = new Float32Array(frames), back = new Int32Array(frames).fill(-1);
+  const tight = 100;
+  for (let t = 0; t < frames; t++) {
+    const lo = Math.max(0, Math.round(t - 2 * P)), hi = Math.round(t - P / 2);
+    let best = 0, arg = -1;
+    for (let u = lo; u <= hi; u++) {
+      const v = score[u] - tight * Math.log((t - u) / P) ** 2;
+      if (arg < 0 || v > best) { best = v; arg = u; }
+    }
+    score[t] = env[t] + (arg >= 0 ? best : 0);
+    back[t] = arg;
+  }
+  let end = frames - 1;
+  for (let t = Math.max(0, Math.floor(frames - P)); t < frames; t++) if (score[t] > score[end]) end = t;
+  const idx = [];
+  for (let t = end; t >= 0; t = back[t]) idx.push(t);
+  idx.reverse();
+
+  const raw = idx.map((f) => (f * hop + N / 2) / sr);
+  // Straighten: each beat sits on a line fitted through its 9 neighbours.
+  const beats = raw.map((_, i) => {
+    const a = Math.max(0, i - 4), b = Math.min(raw.length - 1, i + 4);
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
+    for (let j = a; j <= b; j++) { sx += j; sy += raw[j]; sxx += j * j; sxy += j * raw[j]; n++; }
+    const k = (n * sxy - sx * sy) / (n * sxx - sx * sx || 1);
+    return (sy - k * sx) / n + k * i;
+  });
+
+  // Bars: the beat in each four that carries the most bass is the one.
+  const near = (sec, arr) => {
+    const f = Math.round((sec * sr - N / 2) / hop);
+    let m = 0;
+    for (let g = Math.max(0, f - 3); g <= Math.min(frames - 1, f + 3); g++) m = Math.max(m, arr[g]);
+    return m;
+  };
+  const phase = [0, 0, 0, 0];
+  beats.forEach((t, i) => { phase[i % 4] += near(t, low); });
+  const down = phase.indexOf(Math.max(...phase));
+
+  // Start on the first bar that's playing at full strength, so the music lands with the first frame.
+  const loud = beats.map((t, i) => {
+    const a = Math.round(t * sr), b = Math.round((beats[i + 1] ?? t + P / fps) * sr);
+    let s = 0;
+    for (let j = a; j < Math.min(b, x.length); j++) s += x[j] * x[j];
+    return Math.sqrt(s / Math.max(1, b - a));
+  });
+  const bars = [];
+  for (let i = down; i + 3 < beats.length; i += 4) bars.push({ i, e: (loud[i] + loud[i + 1] + loud[i + 2] + loud[i + 3]) / 4 });
+  const sorted = bars.map((b) => b.e).sort((p, q) => p - q);
+  const top = sorted[Math.floor(sorted.length * 0.9)] || 0;
+  const start = (bars.find((b) => b.e >= top * 0.8) || bars[0] || { i: 0 }).i;
+
+  const period = (beats[beats.length - 1] - beats[0]) / Math.max(1, beats.length - 1);
+  return { beats, down, start, bpm: 60 / period };
+}
+let track = null;      // { name, buffer, base, down, scale, startTime, peaks, duration }
+let trackBusy = false;
+let actx = null, gainNode = null, srcNode = null, anchor = null, muted = false;
+let warp = null;       // { beats, s, T0, P }
+let clip = 2;          // the loop's real length in seconds
+let clipBuffer = null, clipKey = '';
+
+function ensureAudio() {
+  if (!actx) {
+    actx = new AudioContext();
+    gainNode = actx.createGain();
+    gainNode.connect(actx.destination);
+  }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+
+const isAudio = (f) => /^audio\//.test(f.type) || /\.(mp3|wav|m4a|aac|ogg|oga|flac|aiff?)$/i.test(f.name);
+
+async function loadTrack(file) {
+  ensureAudio();
+  trackBusy = true;
+  renderInspector();
+  await nextFrame();
+  try {
+    const buffer = await actx.decodeAudioData(await file.arrayBuffer());
+    // Listen in mono at 22 kHz: plenty for finding the beat, and quick.
+    const sr = 22050;
+    const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buffer.duration * sr)), sr);
+    const s = off.createBufferSource();
+    s.buffer = buffer; s.connect(off.destination); s.start();
+    const mono = (await off.startRendering()).getChannelData(0);
+    const found = findBeats(mono, sr);
+    const cols = 720, peaks = new Float32Array(cols);
+    const per = mono.length / cols;
+    for (let c = 0; c < cols; c++) {
+      let m = 0;
+      for (let j = Math.floor(c * per); j < Math.floor((c + 1) * per); j += 4) m = Math.max(m, Math.abs(mono[j]));
+      peaks[c] = m;
+    }
+    const top = Math.max(...peaks) || 1;
+    for (let c = 0; c < cols; c++) peaks[c] /= top;
+    stopAudio();
+    track = { name: file.name, buffer, base: found.beats, down: found.down, scale: 1, startTime: found.beats[found.start], peaks, duration: buffer.duration };
+    clipKey = '';
+  } catch (e) {
+    console.error(e);
+    alert(e.message?.includes('short') ? e.message : `Couldn't read ${file.name}. Try an MP3, WAV or M4A.`);
+  } finally {
+    trackBusy = false;
+  }
+  renderInspector();
+  rebuild();
+  $('sound').hidden = !track;
+}
+
+function clearTrack() {
+  stopAudio();
+  track = null; warp = null; clipBuffer = null; clipKey = '';
+  $('sound').hidden = true;
+  renderInspector();
+  rebuild();
+}
+
+// The beats at the chosen speed: as found, every other one, or one between each.
+function trackBeats() {
+  const b = track.base;
+  if (track.scale === 2) return b.flatMap((t, i) => (i + 1 < b.length ? [t, (t + b[i + 1]) / 2] : [t]));
+  if (track.scale === 0.5) return b.filter((_, i) => (i - track.down) % 2 === 0);
+  return b;
+}
+// Bar lines, for the wave: the strong beat of every four as found.
+const barTimes = () => track.base.filter((_, i) => i >= track.down && (i - track.down) % 4 === 0);
+const trackBpm = (scale = track.scale) => {
+  const b = track.base;
+  return (60 * (b.length - 1) / (b[b.length - 1] - b[0])) * scale;
+};
+
+function beatTimeAt(f) {
+  const { beats: b, P } = warp, n = b.length;
+  if (f <= 0) return b[0] + f * P;
+  if (f >= n - 1) return b[n - 1] + (f - (n - 1)) * P;
+  const i = Math.floor(f);
+  return b[i] + (f - i) * (b[i + 1] - b[i]);
+}
+function beatIndexAt(x) {
+  const { beats: b, P } = warp, n = b.length;
+  if (x <= b[0]) return (x - b[0]) / P;
+  if (x >= b[n - 1]) return n - 1 + (x - b[n - 1]) / P;
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (b[mid] <= x) lo = mid; else hi = mid; }
+  return lo + (x - b[lo]) / (b[hi] - b[lo]);
+}
+// Real seconds into the loop → seconds on the layout's even beat grid.
+const toLayout = (tau) => (warp ? (beatIndexAt(warp.T0 + tau) - warp.s) * warp.P : tau);
+
+// Set the warp for a loop of `n` beats, starting on the beat nearest the chosen start.
+function trackPeriod(beats = trackBeats()) {
+  return (beats[beats.length - 1] - beats[0]) / Math.max(1, beats.length - 1);
+}
+function setWarp(n) {
+  const beats = trackBeats();
+  const P = trackPeriod(beats);
+  let s = 0;
+  for (let i = 1; i < beats.length; i++) if (Math.abs(beats[i] - track.startTime) < Math.abs(beats[s] - track.startTime)) s = i;
+  warp = { beats, s, T0: beats[s], P };
+  clip = beatTimeAt(s + n) - warp.T0;
+}
+
+// The loop's sound: the stretch of track under the loop, with a 3 ms de-click at each end,
+// or a fade over the last bar.
+function refreshClip() {
+  const key = `${track.name}|${warp.T0.toFixed(4)}|${clip.toFixed(4)}|${state.musicEnd}`;
+  if (key === clipKey) return false;
+  clipKey = key;
+  const src = track.buffer, sr = src.sampleRate;
+  const len = Math.max(1, Math.round(clip * sr));
+  const out = new AudioBuffer({ length: len, numberOfChannels: src.numberOfChannels, sampleRate: sr });
+  const from = Math.round(warp.T0 * sr);
+  const fade = state.musicEnd === 'fade' ? Math.round(Math.min(4 * track.scale * warp.P, clip / 2) * sr) : Math.round(0.003 * sr);
+  const click = Math.round(0.003 * sr);
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    const a = src.getChannelData(c), d = out.getChannelData(c);
+    const lo = Math.max(0, -from);
+    d.set(a.subarray(Math.max(0, from), Math.min(a.length, from + len)), lo);
+    for (let i = 0; i < click && i < len; i++) d[i] *= i / click;
+    for (let i = 0; i < fade && i < len; i++) {
+      const k = i / fade;
+      d[len - 1 - i] *= state.musicEnd === 'fade' ? k * k : k;
+    }
+  }
+  clipBuffer = out;
+  return true;
+}
+
+function startAudio(pos) {
+  stopAudio();
+  if (!track || !clipBuffer || exporting) return;
+  ensureAudio();
+  const src = actx.createBufferSource();
+  src.buffer = clipBuffer;
+  src.loop = true; src.loopStart = 0; src.loopEnd = clipBuffer.duration;
+  src.connect(gainNode);
+  gainNode.gain.value = muted ? 0 : 1;
+  const at = actx.currentTime + 0.03;
+  src.start(at, ((pos % clip) + clip) % clip);
+  srcNode = src;
+  anchor = { at, pos };
+}
+function stopAudio() {
+  if (srcNode) { try { srcNode.stop(); } catch { /* already stopped */ } srcNode.disconnect(); }
+  srcNode = null; anchor = null;
+}
+// Where the loop is, by what you can hear.
+function audioNow() {
+  if (!srcNode || !anchor || actx.state !== 'running') return null;
+  const heard = actx.currentTime - (actx.outputLatency || actx.baseLatency || 0) - anchor.at;
+  return (((anchor.pos + Math.max(0, heard)) % clip) + clip) % clip;
+}
+
+const SOUND_ON = '<svg viewBox="0 0 14 12"><path d="M0 4h3l4-4v12L3 8H0z"/><path d="M9.5 3.2a4 4 0 0 1 0 5.6M11.3 1.4a6.5 6.5 0 0 1 0 9.2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+const SOUND_OFF = '<svg viewBox="0 0 14 12"><path d="M0 4h3l4-4v12L3 8H0z"/><path d="M9 4l4 4M13 4l-4 4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+function setMuted(on) {
+  muted = on;
+  if (gainNode) gainNode.gain.value = on ? 0 : 1;
+  $('sound').innerHTML = on ? SOUND_OFF : SOUND_ON;
+  $('sound').setAttribute('aria-label', on ? 'Sound off' : 'Sound on');
+}
+$('sound').onclick = () => setMuted(!muted);
+setMuted(false);
+
+const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+// The wave: the whole track, with the loop picked out in ink. Click to start on a bar.
+function drawWave(cv) {
+  const dpr = devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement);
+  const ink = css.getPropertyValue('--ink').trim(), faint = css.getPropertyValue('--line').trim();
+  const D = track.duration;
+  const a = warp ? warp.T0 / D : 0, b = warp ? (warp.T0 + clip) / D : 0;
+  const mid = h / 2, amp = h / 2 - 2;
+  for (let x = 0; x < w; x++) {
+    const k = x / w;
+    const v = track.peaks[Math.min(track.peaks.length - 1, Math.floor(k * track.peaks.length))];
+    ctx.fillStyle = k >= a && k <= b ? ink : faint;
+    const bh = Math.max(1, v * amp);
+    ctx.fillRect(x, mid - bh, 1, bh * 2);
+  }
+  ctx.fillStyle = ink;
+  ctx.fillRect(Math.round(a * w), 0, 1.5, h);
+}
+
 // ── Timeline assembly ──────────────────────────────
-let current = null, titleItem = null, total = 2, titleDur = 0, freezeGrain = false;
+let current = null, titleItem = null, total = 2, contentDur = 2, titleDur = 0, freezeGrain = false;
 
 function rebuild() {
   clearItems();
   const [w, h] = RATIOS[state.ratio];
   W = w; H = h;
-  const beat = 60 / state.bpm;
+  const beat = track ? trackPeriod() : 60 / state.bpm;
   current = FAMILIES[state.family].layout({ p: state[state.family], beat });
   const hasTitle = !!(state.title.trim() || state.caption.trim());
   titleDur = hasTitle ? state.titleBeats * beat : 0;
@@ -1600,14 +1958,40 @@ function rebuild() {
     u.hasMap.value = 1;
     setRect(titleItem, 0, 0, W, H);
   }
-  total = (current?.duration || 0) + titleDur || 2;
+  contentDur = total = (current?.duration || 0) + titleDur || 2;
+  if (track) {
+    // Whole bars, so the loop comes back round on the one. Trim the closing hold to the bar
+    // before when that's nearer and leaves at least half a beat of it; otherwise hold on to the next.
+    const perBar = 4 * track.scale;
+    let n = total / beat;
+    if (state.musicLoop === 'bars') {
+      const tail = titleItem && state.titleAt === 'end' ? titleDur : current?.tail || 0;
+      const up = Math.max(perBar, Math.ceil(n / perBar - 1e-6) * perBar);
+      const down = Math.floor(n / perBar + 1e-6) * perBar;
+      const canTrim = down >= perBar && n - down <= tail / beat - 0.5;
+      n = canTrim && n - down <= up - n ? down : up;
+    }
+    total = n * beat;
+    setWarp(n);
+    if (refreshClip() && playing) startAudio(now);
+    const wave = document.querySelector('.wave canvas');
+    if (wave) drawWave(wave);
+    const at = document.querySelector('.wave-note');
+    if (at) at.textContent = waveNote();
+  } else {
+    warp = null;
+    clip = total;
+  }
+  now = Math.min(now, clip);
   sizeRenderer(previewScale());
   fitCanvas();
+  updateExportButton();
   $('empty').hidden = media.length > 0 || hasTitle;
 }
 
 function update(t) {
   t = ((t % total) + total) % total;
+  if (t >= contentDur) t = contentDur - 1e-4; // the bars rounded on at the end hold the last frame
   let ground = state.ground;
   const famT = state.titleAt === 'start' ? t - titleDur : t;
   const onTitle = titleItem && (state.titleAt === 'start' ? t < titleDur : t >= (current?.duration || 0));
@@ -1631,15 +2015,16 @@ function update(t) {
   camera.updateProjectionMatrix();
 }
 
+// t is real seconds into the loop.
 function renderAt(t) {
-  update(t);
+  update(toLayout(t));
   const f = finish.uniforms;
   f.grain.value = state.grain;
   f.grainSize.value = state.grainSize;
   f.halftone.value = state.halftone;
   f.dotSize.value = state.dotSize;
   f.levels.value = Number(state.dither);
-  f.frame.value = freezeGrain ? 0 : Math.floor((((t % total) + total) % total) * 12); // grain boils at 12 fps
+  f.frame.value = freezeGrain ? 0 : Math.floor((((t % clip) + clip) % clip) * 12); // grain boils at 12 fps
   renderer.setRenderTarget(rt);
   renderer.render(scene, camera);
   renderer.setRenderTarget(rtBase);
@@ -1685,11 +2070,12 @@ const PAUSE = '<svg viewBox="0 0 10 10"><path d="M1 0h3v10H1zM6 0h3v10H6z"/></sv
 function setPlaying(on) {
   playing = on;
   if (on) startAt = performance.now() - now * 1000;
+  if (on) startAudio(now); else stopAudio();
   $('play').innerHTML = on ? PAUSE : PLAY;
   $('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
 }
 $('play').onclick = () => setPlaying(!playing);
-$('scrub').oninput = (e) => { setPlaying(false); now = Number(e.target.value) * total; };
+$('scrub').oninput = (e) => { setPlaying(false); now = Number(e.target.value) * clip; };
 addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || /INPUT|TEXTAREA|BUTTON/.test(document.activeElement?.tagName)) return;
   e.preventDefault();
@@ -1699,10 +2085,15 @@ setPlaying(true);
 
 function tick(ts) {
   if (!exporting) {
-    if (playing) now = ((ts - startAt) / 1000) % total;
+    if (playing) {
+      const heard = audioNow();
+      if (heard != null) { now = heard; startAt = ts - now * 1000; } else now = ((ts - startAt) / 1000) % clip;
+    }
     renderAt(now);
-    $('scrub').value = String(now / total);
-    $('time').textContent = `${now.toFixed(2)}s / ${total.toFixed(2)}s`;
+    $('scrub').value = String(now / clip);
+    $('time').textContent = `${now.toFixed(2)}s / ${clip.toFixed(2)}s`;
+    const head = document.querySelector('.wave .head');
+    if (head && warp) head.style.left = `${((warp.T0 + now) / track.duration) * 100}%`;
   }
   requestAnimationFrame(tick);
 }
@@ -1829,10 +2220,18 @@ addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   document.body.classList.remove('dragging');
-  addFiles(e.dataTransfer.files);
+  const files = [...e.dataTransfer.files];
+  const song = files.find(isAudio);
+  if (song) loadTrack(song);
+  addFiles(files.filter((f) => !isAudio(f)));
 });
 
 // ── Inspector ──────────────────────────────────────
+function waveNote() {
+  const bars = Math.round(total / warp.P / (4 * track.scale));
+  return `Starts at ${mmss(warp.T0)}, ${bars} bar${bars === 1 ? '' : 's'}. Click the wave to start on another bar.`;
+}
+
 const GLOBAL_LIVE = new Set(['tiltX', 'tiltY', 'fov', 'push', 'grain', 'grainSize', 'halftone', 'dotSize', 'dither', 'format', 'scale', 'fps']);
 
 const CORNERS = [['tl', '↖'], ['tr', '↗'], ['bl', '↙'], ['br', '↘']];
@@ -1846,7 +2245,12 @@ function sections() {
       { type: 'colour', key: 'ground', label: 'Ground' },
     ] },
     { title: fam.label, scope: state.family, controls: fam.controls, note: fam.note },
-    { title: 'Timing', controls: [{ type: 'range', key: 'bpm', label: 'Tempo', min: 60, max: 180, step: 1, unit: 'bpm' }] },
+    { title: 'Music', controls: [
+      { type: 'track', key: 'track', label: 'Track' },
+      { type: 'range', key: 'bpm', label: 'Tempo', min: 60, max: 180, step: 1, unit: 'bpm', show: () => !track },
+      { type: 'seg', key: 'musicLoop', label: 'Length', options: [['bars', 'Whole bars'], ['exact', 'As laid out']], show: () => !!track },
+      { type: 'seg', key: 'musicEnd', label: 'Ending', options: [['cut', 'Cut'], ['fade', 'Fade']], show: () => !!track },
+    ] },
     { title: 'Title card', controls: [
       { type: 'text', key: 'title', label: 'Title', multiline: true },
       { type: 'text', key: 'caption', label: 'Small text' },
@@ -1903,7 +2307,7 @@ function setVal(scope, key, v, type) {
 
 // ── Reset ──────────────────────────────────────────
 const same = (a, b) => String(a) === String(b);
-function sectionKeys(s) { return s.controls.filter((c) => c.type !== 'logo' && c.type !== 'presets').map((c) => c.key).filter((k) => k !== 'family'); }
+function sectionKeys(s) { return s.controls.filter((c) => !['logo', 'presets', 'track'].includes(c.type)).map((c) => c.key).filter((k) => k !== 'family'); }
 function isDefault(s) {
   const base = s.scope ? DEFAULTS[s.scope] : DEFAULTS;
   return sectionKeys(s).every((k) => same(getVal(s.scope, k), base[k]));
@@ -2026,6 +2430,78 @@ function control(c, scope) {
     queueMicrotask(markAny);
     row.append(label, sw);
     queueMicrotask(mark);
+  } else if (c.type === 'track') {
+    const box = document.createElement('div');
+    box.className = 'logo-row';
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac'; input.hidden = true;
+    input.onchange = () => { if (input.files[0]) loadTrack(input.files[0]); };
+    const add = document.createElement('button');
+    add.className = 'mini';
+    add.textContent = trackBusy ? 'Listening…' : track ? 'Replace' : 'Add a track';
+    add.disabled = trackBusy;
+    add.onclick = () => input.click();
+    if (track && !trackBusy) {
+      const name = document.createElement('span');
+      name.className = 'track-name'; name.textContent = track.name; name.title = track.name;
+      const rm = document.createElement('button');
+      rm.className = 'linkish'; rm.textContent = 'Remove';
+      rm.onclick = clearTrack;
+      box.append(name, add, rm);
+    } else box.append(add);
+    box.append(input);
+    row.append(label, box);
+    if (!track || trackBusy) return row;
+    // The wave, then the tempo it found with half and double.
+    const wrap = document.createDocumentFragment();
+    wrap.append(row);
+    const wave = document.createElement('div');
+    wave.className = 'wave';
+    const cv = document.createElement('canvas');
+    const head = document.createElement('i');
+    head.className = 'head';
+    wave.append(cv, head);
+    wave.title = 'Click to start on this bar';
+    wave.onclick = (e) => {
+      const r = cv.getBoundingClientRect();
+      const t = ((e.clientX - r.left) / r.width) * track.duration;
+      const bars = barTimes();
+      track.startTime = bars.reduce((p, q) => (Math.abs(q - t) < Math.abs(p - t) ? q : p), bars[0] ?? 0);
+      rebuild();
+    };
+    const note = document.createElement('p');
+    note.className = 'note wave-note';
+    note.textContent = warp ? waveNote() : '';
+    const nudge = document.createElement('div');
+    nudge.className = 'nudge';
+    for (const [d, text, tip] of [[-1, '‹ Beat', 'Start one beat earlier'], [1, 'Beat ›', 'Start one beat later']]) {
+      const b = document.createElement('button');
+      b.className = 'linkish'; b.textContent = text; b.title = tip;
+      b.onclick = () => {
+        const beats = trackBeats();
+        track.startTime = beats[clamp(warp.s + d, 0, beats.length - 1)];
+        rebuild();
+      };
+      nudge.append(b);
+    }
+    const tempo = document.createElement('div');
+    tempo.className = 'row';
+    const tl = document.createElement('span');
+    tl.textContent = 'Tempo';
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    for (const k of [0.5, 1, 2]) {
+      const b = document.createElement('button');
+      b.textContent = `${Math.round(trackBpm(k))} bpm`;
+      b.className = track.scale === k ? 'on' : '';
+      b.title = k === 1 ? 'As found' : k < 1 ? 'Half time' : 'Double time';
+      b.onclick = () => { track.scale = k; renderInspector(); rebuild(); };
+      seg.append(b);
+    }
+    tempo.append(tl, seg);
+    wrap.append(wave, nudge, note, tempo);
+    requestAnimationFrame(() => drawWave(cv));
+    return wrap;
   } else if (c.type === 'presets') {
     const box = document.createElement('div');
     if (presets.length) {
@@ -2130,7 +2606,7 @@ function updateExportButton() {
   const fps = state.format === 'gif' ? 20 : state.fps;
   $('export-note').textContent = state.format === 'png'
     ? `${w} × ${h}, the frame on screen`
-    : `${w} × ${h} · ${fps} fps · ${total.toFixed(2)}s loop`;
+    : `${w} × ${h} · ${fps} fps · ${clip.toFixed(2)}s loop${track ? (state.format === 'gif' ? ' · GIFs have no sound' : ' · with sound') : ''}`;
 }
 
 // ── Export ─────────────────────────────────────────
@@ -2149,7 +2625,7 @@ const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
 async function encodeMp4() {
   const fps = state.fps;
-  const frames = Math.max(1, Math.round(total * fps));
+  const frames = Math.max(1, Math.round(clip * fps));
   sizeRenderer(state.scale);
   const ok = await canEncodeVideo('avc', { width: canvas.width, height: canvas.height });
   if (!ok) throw new Error(`This browser can't encode ${canvas.width} × ${canvas.height} MP4. Try 1×.`);
@@ -2158,7 +2634,18 @@ async function encodeMp4() {
   const bitrate = Math.round(canvas.width * canvas.height * fps * 0.28);
   const source = new CanvasSource(canvas, { codec: 'avc', bitrate, keyFrameInterval: 2 });
   output.addVideoTrack(source, { frameRate: fps });
+  // The track goes in too, cut to the loop.
+  let sound = null;
+  if (track && clipBuffer) {
+    const opts = { numberOfChannels: clipBuffer.numberOfChannels, sampleRate: clipBuffer.sampleRate, quality: QUALITY_HIGH };
+    const codec = (await canEncodeAudio('aac', opts)) ? 'aac' : (await canEncodeAudio('opus', opts)) ? 'opus' : null;
+    if (codec) {
+      sound = new AudioBufferSource({ codec, quality: QUALITY_HIGH });
+      output.addAudioTrack(sound);
+    } else console.warn('No audio encoder here; exporting without sound.');
+  }
   await output.start();
+  if (sound) await sound.add(clipBuffer);
   for (let i = 0; i < frames; i++) {
     if (cancelled) { await output.cancel(); return null; }
     renderAt(i / fps);
@@ -2171,7 +2658,7 @@ async function encodeMp4() {
 
 async function encodeGif() {
   const fps = 20;
-  const frames = Math.max(1, Math.round(total * fps));
+  const frames = Math.max(1, Math.round(clip * fps));
   const [gw] = exportSize();
   sizeRenderer(gw / W);
   const w = canvas.width, h = canvas.height;
@@ -2185,7 +2672,7 @@ async function encodeGif() {
     // One palette for the whole loop, sampled across it, so colours don't flicker.
     const samples = 8;
     const pool = new Uint8ClampedArray(w * h * 4 * samples);
-    for (let i = 0; i < samples; i++) pool.set(grab((i + 0.5) / samples * total), i * w * h * 4);
+    for (let i = 0; i < samples; i++) pool.set(grab((i + 0.5) / samples * clip), i * w * h * 4);
     const palette = quantize(pool, 255);
     const clear = palette.length; // one slot kept for "unchanged since last frame"
     const full = [...palette, [0, 0, 0]];
@@ -2219,6 +2706,7 @@ async function encodePng() {
 
 async function exportBlob(format = state.format) {
   exporting = true;
+  stopAudio();
   cancelled = false;
   try {
     if (format === 'mp4') return await encodeMp4();
@@ -2228,6 +2716,7 @@ async function exportBlob(format = state.format) {
     exporting = false;
     sizeRenderer(previewScale());
     fitCanvas();
+    if (playing) startAudio(now);
   }
 }
 
@@ -2252,7 +2741,7 @@ async function runExport() {
 }
 
 // For checking the tool from the console.
-window.motion = { get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, get total() { return total; } };
+window.motion = { get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, loadTrack, get track() { return track; }, get audio() { return actx?.state; }, get clip() { return clip; }, get total() { return total; } };
 
 // ── Start ──────────────────────────────────────────
 await Promise.all([

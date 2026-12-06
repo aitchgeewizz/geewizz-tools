@@ -454,6 +454,31 @@ function spring(t, dur, bounce = 0) {
 }
 const expoOut = (k) => (k >= 1 ? 1 : 1 - Math.pow(2, -10 * k));
 
+// The house move: a strong in-out curve. Snap 0 is gentle; 1 leaves late and lands hard.
+function ease(k, snap = 0.6) {
+  k = clamp(k);
+  const p = 1.6 + 6 * clamp(snap);
+  return k < 0.5 ? 0.5 * Math.pow(2 * k, p) : 1 - 0.5 * Math.pow(2 - 2 * k, p);
+}
+// Arrives fast and settles: for things that hit on the beat and stop.
+const easeOut = (k, snap = 0.6) => 1 - Math.pow(1 - clamp(k), 2 + 4 * clamp(snap));
+const wrap = (v, n) => ((v % n) + n) % n;
+
+// Hold, then move so the move lands on the next beat. For a step of len seconds with a
+// move of mv seconds: i is the step we're holding on, u is how far into the move (below 0 while holding).
+function stepWindow(t, len, mv) {
+  const i = Math.floor(t / len);
+  return { i, u: t - i * len - (len - Math.min(mv, len)) };
+}
+// One card's progress through that move. A stagger spreads the cards' starts by rank (0 leads),
+// and every card still lands by the beat.
+function staggered(u, mv, rank = 0, ranks = 1, stagger = 0, snap = 0.6) {
+  if (u <= 0) return 0;
+  const spread = mv * 0.6 * clamp(stagger);
+  const d = ranks > 1 ? (rank / (ranks - 1)) * spread : 0;
+  return ease((u - d) / Math.max(1e-4, mv - spread), snap);
+}
+
 function mulberry(seed) {
   return () => {
     seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
@@ -476,15 +501,20 @@ const DEFAULTS = {
   titleAt: 'end',
   titleBeats: 4,
   tiltX: 0, tiltY: 0, fov: 30, push: 0,
-  grain: 0.18, grainSize: 1.5, halftone: 0, dotSize: 9, dither: 0,
+  grain: 0.18, grainSize: 1.5, halftone: 0, dotSize: 9, dither: 0, blur: 0.5,
   format: 'mp4', scale: 1, fps: 30,
-  mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', bounce: 0.25 },
+  mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', snap: 0.6 },
   cuts: { beats: 1, leadHold: 4, fit: 'auto', margin: 120, frameGround: 'work', shot: 'push', pushAmount: 6 },
   match: { size: 56, align: 'box', beats: 1, ground: 'work' },
-  rows: { count: 3, land: 'centre', arrive: 'cut', beats: 1, hold: 4, axis: 'auto', match: 'edges', sit: 'line', gap: 24, margin: 48, bounce: 0.2 },
+  rows: { count: 3, land: 'centre', arrive: 'room', beats: 1, hold: 4, axis: 'auto', match: 'edges', sit: 'line', gap: 24, margin: 48, snap: 0.6 },
   artboard: { paper: 'grid', cell: 36, lines: 0.6, gap: 1, margin: 2, order: 'order', arrive: 'cut', beats: 0.5, hold: 8, ending: 'cut' },
-  wall: { columns: 4, zoom: 78, fit: 'auto', gap: 40, move: 'spring', beats: 2, wide: 'on', bounce: 0.15 },
-  open: { size: 28, spot: 'centre', fit: 'auto', show: 2, wait: 1, open: 1, corner: 0, bounce: 0.2 },
+  wall: { columns: 4, zoom: 78, fit: 'auto', gap: 40, path: 'snake', beats: 2, move: 1, snap: 0.6, arc: 50, swing: 10, wide: 'on' },
+  open: { size: 28, tile: 'frame', spot: 'centre', show: 2, wait: 1, open: 1, snap: 0.6, depth: 'through', corner: 0 },
+  ticker: { rows: 3, ratio: '4:5', size: 26, gap: 16, motion: 'step', beats: 1, snap: 0.6, stagger: 0.3, dir: 'alt', angle: -8, tilt: 0 },
+  ring: { ratio: '4:5', size: 30, gap: 28, beats: 2, snap: 0.6, dir: 'left', tilt: 16, fade: 0.5 },
+  strip: { ratio: '4:5', size: 50, angle: 62, spacing: 16, depth: 36, beats: 1, snap: 0.6, fade: 0.4 },
+  stack: { ratio: '4:5', size: 50, count: 5, depth: 30, rise: 16, exit: 'drop', beats: 1, snap: 0.6, stagger: 0.5 },
+  wheel: { ratio: '4:5', size: 40, spread: 22, radius: 220, beats: 1, snap: 0.6, dir: 'left' },
   overlay: { logoPos: 'tr', logoSize: 12, ink: 'auto', text: '', textPos: 'bl', textSize: 1.8, textFont: 'mono', frame: 0, frameColour: '#0b0b0b', frameCorner: 0 },
 };
 const STORE = 'geewizz-motion-settings';
@@ -541,6 +571,7 @@ const PLANE_FRAG = /* glsl */`
   uniform vec2 reveal;
   uniform float tint; uniform float invert; uniform sampler2D under; uniform vec2 res;      // 0 as is, 1 recolour by alpha, 2 recolour by darkness
   uniform vec3 tintColor;
+  uniform float dim; uniform vec3 dimColor; // depth: sink toward the ground as a card goes back
   varying vec2 vUv;
   float sdRound(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
   void main() {
@@ -559,6 +590,7 @@ const PLANE_FRAG = /* glsl */`
       float mask = tint < 1.5 ? c.a : c.a * smoothstep(0.08, 0.7, tint < 2.5 ? 1.0 - l : l);
       c = vec4(tintColor, mask);
     }
+    c.rgb = mix(c.rgb, dimColor, dim);
     gl_FragColor = vec4(c.rgb, c.a * a * opacity);
     if (invert > 0.5) gl_FragColor.rgb = 1.0 - texture2D(under, gl_FragCoord.xy / res).rgb;
   }
@@ -633,6 +665,7 @@ function makePlane(m, order = 0) {
       size: { value: new THREE.Vector2(1, 1) }, radius: { value: 0 }, opacity: { value: 1 },
       crop: { value: new THREE.Vector4(0, 0, 1, 1) }, reveal: { value: new THREE.Vector2(1, 0) },
       tint: { value: 0 }, invert: { value: 0 }, under: { value: null }, res: { value: new THREE.Vector2(1, 1) }, tintColor: { value: new THREE.Color('#fff') },
+      dim: { value: 0 }, dimColor: { value: new THREE.Color('#000') },
     },
     vertexShader: PLANE_VERT, fragmentShader: PLANE_FRAG,
     transparent: true, depthTest: false, depthWrite: false,
@@ -651,9 +684,73 @@ function makeItem(m, order = 0) {
   return mesh;
 }
 
+let rigs = [];
 function clearItems() {
-  for (const it of items) { world.remove(it); it.material.dispose(); }
-  items = [];
+  for (const it of items) { it.removeFromParent(); it.material.dispose(); }
+  for (const r of rigs) r.removeFromParent();
+  items = []; rigs = [];
+}
+
+// A group the 3D families hang their cards on, so a whole ring or wall can turn as one.
+function makeRig() {
+  const g = new THREE.Group();
+  world.add(g);
+  rigs.push(g);
+  return g;
+}
+
+// Place a card in 3D: its centre in design px from the middle of the frame (y up), turned in radians.
+function place(it, x, y, z, w, h, rx = 0, ry = 0, rz = 0) {
+  it.position.set(x, y, z);
+  it.rotation.set(rx, ry, rz);
+  it.scale.set(Math.max(w, 0.01), Math.max(h, 0.01), 1);
+  it.material.uniforms.size.value.set(w, h);
+}
+
+// Cards draw back to front, so the nearer one always sits on top.
+function depthSort(list) {
+  for (const it of list) {
+    it.updateWorldMatrix(true, false);
+    it.renderOrder = 100 + it.matrixWorld.elements[14] * 0.001;
+  }
+}
+
+// Sink a card toward the ground as it goes back, so depth reads without any fade.
+function sink(it, k) {
+  const u = it.material.uniforms;
+  u.dim.value = clamp(k);
+  u.dimColor.value.set(state.ground);
+}
+
+// One card shape for the whole set: every piece is cropped into it, so nothing ever sits in bars.
+const CARD_RATIOS = [['frame', 'Frame'], ['1:1', '1:1'], ['4:5', '4:5'], ['2:3', '2:3'], ['16:9', '16:9']];
+function cardAspect(r) {
+  if (r === 'frame') return W / H;
+  const [a, b] = String(r).split(':').map(Number);
+  return a && b ? a / b : 1;
+}
+// Cards of every ratio carry the same weight: size sets the side of a square of the same area.
+function cardSize(ratio, size) {
+  const a = cardAspect(ratio), s = (Math.min(W, H) * size) / 100;
+  return [s * Math.sqrt(a), s / Math.sqrt(a)];
+}
+
+// A loop of at least `min` cards from the media, in order. Whole rounds only, so where the loop
+// joins up no piece ever lands next to itself. Given the beats per step, it also runs to whole
+// bars, so a track loops on the one with no frozen frame at the end.
+function deck(min, offset = 0, beats = 0) {
+  const n = media.length;
+  let k = Math.ceil(Math.max(n, min) / n) * n;
+  if (beats) while (Math.abs((k * beats) / 4 - Math.round((k * beats) / 4)) > 1e-6 && k < 8 * n + min) k += n;
+  return Array.from({ length: k }, (_, i) => media[(i + offset) % n]);
+}
+
+function makeCard(m, rig, w, h, double = false) {
+  const it = makeItem(m, 100);
+  if (rig) rig.add(it);
+  setCover(it, w, h);
+  if (double) it.material.side = THREE.DoubleSide;
+  return it;
 }
 
 // Place by design pixels, origin top left.
@@ -820,16 +917,14 @@ function paperTexture(kind, cell, strength, ink, ox, oy) {
   return tex;
 }
 
-// The arrival every family shares: a hard cut, a wipe up, or a spring from the centre.
-function arrive(it, how, k, beat, bounce, rect) {
-  const u = it.material.uniforms;
+// The arrival families share: a hard cut, or a slam that hits on the beat a little big and
+// settles down to size in a third of a beat, like a stamp.
+function arrive(it, how, k, beat, snap, rect) {
   let { x, y, w, h } = rect;
-  u.reveal.value.set(1, 0);
-  if (how === 'spring') {
-    const s = spring(k, beat * 1.1, bounce);
-    x += (w - w * s) / 2; y += (h - h * s) / 2; w *= s; h *= s;
-  } else if (how === 'wipe') {
-    u.reveal.value.set(expoOut(clamp(k / (beat * 0.8))), 0);
+  it.material.uniforms.reveal.value.set(1, 0);
+  if (how === 'slam') {
+    const s = 1 + 0.12 * (1 - easeOut(k / (beat * 0.34), snap));
+    x -= (w * s - w) / 2; y -= (h * s - h) / 2; w *= s; h *= s;
   }
   setRect(it, x, y, Math.max(w, 0), Math.max(h, 0));
 }
@@ -844,11 +939,11 @@ const FAMILIES = {
       { type: 'range', key: 'corner', label: 'Corner', min: 0, max: 60, step: 1 },
       { type: 'seg', key: 'arrange', label: 'Arrange', options: [['mix', 'Mix'], ['order', 'In order']] },
       { type: 'seg', key: 'order', label: 'Order', options: [['scatter', 'Scatter'], ['rows', 'Rows'], ['centre', 'Centre'], ['diagonal', 'Diagonal']] },
-      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['wipe', 'Wipe'], ['spring', 'Spring']] },
+      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['slam', 'Slam']] },
       { type: 'seg', key: 'pace', label: 'Per beat', options: [[1, '1'], [2, '2'], [4, '4'], [8, '8']] },
       { type: 'range', key: 'hold', label: 'Hold', min: 0, max: 32, step: 1, unit: 'beats' },
       { type: 'seg', key: 'ending', label: 'Ending', options: [['open', 'Open'], ['reverse', 'Reverse'], ['cut', 'Cut']] },
-      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05, show: (p) => p.arrive === 'spring' || p.ending === 'open' },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05, show: (p) => p.arrive === 'slam' || p.ending === 'open' },
     ],
     note: 'Image 01 leads. It sits in the centre and opens to fill the frame.',
     layout({ p, beat }) {
@@ -892,7 +987,7 @@ const FAMILIES = {
       const arriveAt = (i) => Math.floor(rank[i] / pace) * beat;
       const assembled = Math.ceil(n / pace) * beat;
       const endHold = assembled + p.hold * beat;
-      const openDur = 1.5 * beat;
+      const openDur = 1 * beat;
       let duration = endHold;
       let leaveAt = () => endHold;
       if (p.ending === 'open') {
@@ -926,26 +1021,21 @@ const FAMILIES = {
             show(it, visible);
             if (!visible) return;
             const u = it.material.uniforms;
-            let x = cl.x, y = cl.y, w = tw, h = th, radius = p.corner;
-            const k = t - a;
-            u.reveal.value.set(1, 0);
-            if (p.arrive === 'spring') {
-              const s = spring(k, beat * 1.1, p.bounce);
-              x += (w - w * s) / 2; y += (h - h * s) / 2; w *= s; h *= s;
-            } else if (p.arrive === 'wipe') {
-              u.reveal.value.set(expoOut(clamp(k / (beat * 0.8))), 0);
-            }
+            let radius = p.corner;
+            arrive(it, p.arrive, t - a, beat, p.snap, { x: cl.x, y: cl.y, w: tw, h: th });
             if (isLead && t >= endHold) {
-              const s = spring(t - endHold, openDur, p.bounce);
+              // The lead opens to fill the frame and lands on the beat.
+              const s = ease((t - endHold) / openDur, p.snap);
+              let x, y, w, h;
               x = lerp(cl.x, 0, s); y = lerp(cl.y, 0, s);
               w = lerp(tw, W, s); h = lerp(th, H, s);
               radius = lerp(p.corner, 0, clamp(s));
               setCover(it, w, h);
+              setRect(it, x, y, w, h);
             } else if (isLead) {
               setCover(it, tw, th);
             }
             u.radius.value = radius;
-            setRect(it, x, y, Math.max(w, 0), Math.max(h, 0));
           });
           return {};
         },
@@ -1045,7 +1135,7 @@ const FAMILIES = {
     controls: [
       { type: 'seg', key: 'count', label: 'Per row', options: [[2, '2'], [3, '3'], [4, '4'], [5, '5']] },
       { type: 'seg', key: 'land', label: 'Landing', options: [['centre', 'Centre out'], ['order', 'In order']] },
-      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['wipe', 'Wipe'], ['spring', 'Spring']] },
+      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['room', 'Make room'], ['slide', 'Slide out']] },
       { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
       { type: 'range', key: 'hold', label: 'Hold', min: 0, max: 16, step: 1, unit: 'beats' },
       { type: 'seg', key: 'axis', label: 'Direction', options: [['auto', 'Auto'], ['across', 'Across'], ['down', 'Down']] },
@@ -1053,9 +1143,9 @@ const FAMILIES = {
       { type: 'seg', key: 'sit', label: 'Sit', options: [['line', 'On a line'], ['middle', 'Centred']] },
       { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 120, step: 2 },
       { type: 'range', key: 'margin', label: 'Margin', min: 0, max: 240, step: 2 },
-      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05, show: (p) => p.arrive === 'spring' },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05, show: (p) => p.arrive !== 'cut' },
     ],
-    note: 'Pieces land 1, 2, 3 into a row on the beat, then cut to the next row. Each row starts with the next piece in your order.',
+    note: 'Pieces land 1, 2, 3 into a row on the beat, then cut to the next row. Make room slides the row apart so each piece cuts into its gap on the beat. Slide out brings each piece out from behind its neighbour.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const n = media.length;
@@ -1091,22 +1181,42 @@ const FAMILIES = {
         const across = lay(false), downL = lay(true);
         // Auto runs down a tall frame like 9:16 and across everything else.
         const ln = p.axis === 'down' || (p.axis === 'auto' && H > W * 1.4) ? downL : across;
-        const lineLen = bySlot.reduce((s, j) => s + ln.along[j], 0) + gaps;
         const maxT = Math.max(...ln.thick);
-        let cur = ((ln.down ? H : W) - lineLen) / 2;
-        const tiles = [];
-        for (const j of bySlot) {
-          const a = ln.along[j], t = ln.thick[j];
-          // On a line: rows stand on a shared baseline, columns share a left edge.
-          const c = p.sit === 'line' ? (ln.down ? (W - maxT) / 2 : (H + maxT) / 2 - t) : ((ln.down ? W : H) - t) / 2;
-          const rect = ln.down ? { x: c, y: cur, w: t, h: a } : { x: cur, y: c, w: a, h: t };
-          tiles.push({ it: makeItem(list[j], 1), j, rect });
-          cur += a + p.gap;
-        }
-        const g = { tiles, start, dur: size * step + p.hold * beat };
+        const cross = (j) => (p.sit === 'line'
+          ? (ln.down ? (W - maxT) / 2 : (H + maxT) / 2 - ln.thick[j])
+          : ((ln.down ? W : H) - ln.thick[j]) / 2);
+        // Where every piece sits when the first m have landed: the landed ones, centred as a line.
+        const lineAt = (m) => {
+          const here = bySlot.filter((j) => j < m);
+          const len = here.reduce((s, j) => s + ln.along[j], 0) + p.gap * Math.max(0, here.length - 1);
+          let cur = ((ln.down ? H : W) - len) / 2;
+          const out = {};
+          for (const j of here) {
+            const a = ln.along[j], c = cross(j), th = ln.thick[j];
+            out[j] = ln.down ? { x: c, y: cur, w: th, h: a } : { x: cur, y: c, w: a, h: th };
+            cur += a + p.gap;
+          }
+          return out;
+        };
+        const lines = Array.from({ length: size + 1 }, (_, m) => lineAt(m));
+        // The neighbour a piece slides out from behind: the nearest slot already filled.
+        const behind = list.map((_, j) => {
+          if (j === 0) return null;
+          const slot = slotOf[j];
+          let best = null;
+          for (let q = 0; q < size; q++) {
+            if (bySlot[q] >= j) continue;
+            if (best === null || Math.abs(q - slot) < Math.abs(best - slot)) best = q;
+          }
+          return best === null ? null : bySlot[best];
+        });
+        const tiles = list.map((m, j) => ({ it: makeItem(m, 10 - j), j }));
+        const g = { tiles, lines, behind, start, dur: size * step + p.hold * beat };
         start += g.dur;
         return g;
       });
+      const mv = Math.min(step, beat) * 0.7;
+      const lerpRect = (a, b, s) => ({ x: lerp(a.x, b.x, s), y: lerp(a.y, b.y, s), w: lerp(a.w, b.w, s), h: lerp(a.h, b.h, s) });
       return {
         duration: start,
         tail: p.hold * beat,
@@ -1114,14 +1224,32 @@ const FAMILIES = {
         update(t) {
           let gi = groups.findIndex((g) => t < g.start + g.dur);
           if (gi < 0) gi = groups.length - 1;
-          groups.forEach((g, i) => {
-            g.tiles.forEach((tl) => {
-              const k = t - g.start - tl.j * step;
-              const on = i === gi && k >= 0;
-              show(tl.it, on);
-              if (on) arrive(tl.it, p.arrive, k, beat, p.bounce, tl.rect);
-            });
-          });
+          groups.forEach((g) => g.tiles.forEach((tl) => show(tl.it, false)));
+          const g = groups[gi], k = t - g.start;
+          const size = g.tiles.length;
+          // How many have landed, and how far the next one's move has got.
+          const m = clamp(Math.floor(k / step) + 1, 1, size);
+          const next = m < size && p.arrive !== 'cut' ? m : -1;
+          const f = next > 0 ? ease((k - (next * step - mv)) / mv, p.snap) : 0;
+          const moving = next > 0 && k >= next * step - mv;
+          for (const tl of g.tiles) {
+            const { it, j } = tl;
+            if (j < m) {
+              show(it, true);
+              // A cut lands each piece straight into its place in the finished row.
+              const r = p.arrive === 'cut' ? g.lines[size][j] : moving ? lerpRect(g.lines[m][j], g.lines[m + 1][j], f) : g.lines[m][j];
+              setRect(it, r.x, r.y, r.w, r.h);
+              setCover(it, r.w, r.h);
+            } else if (j === next && moving && p.arrive === 'slide' && g.behind[j] != null) {
+              // Out from behind its neighbour, the same size it lands at.
+              const from = g.lines[m][g.behind[j]], to = g.lines[m + 1][j];
+              const start = { x: from.x + (from.w - to.w) / 2, y: from.y + (from.h - to.h) / 2, w: to.w, h: to.h };
+              const r = lerpRect(start, to, f);
+              show(it, true);
+              setRect(it, r.x, r.y, r.w, r.h);
+              setCover(it, r.w, r.h);
+            }
+          }
           return {};
         },
       };
@@ -1137,7 +1265,7 @@ const FAMILIES = {
       { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 4, step: 1, unit: 'squares' },
       { type: 'range', key: 'margin', label: 'Margin', min: 0, max: 8, step: 1, unit: 'squares' },
       { type: 'seg', key: 'order', label: 'Build', options: [['order', 'In order'], ['scatter', 'Scatter'], ['size', 'Big first']] },
-      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['wipe', 'Wipe']] },
+      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['slam', 'Slam']] },
       { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.25, '¼'], [0.5, '½'], [1, '1'], [2, '2']] },
       { type: 'range', key: 'hold', label: 'Hold', min: 0, max: 32, step: 1, unit: 'beats' },
       { type: 'seg', key: 'ending', label: 'Ending', options: [['cut', 'Cut'], ['reverse', 'Reverse']] },
@@ -1211,7 +1339,7 @@ const FAMILIES = {
             const leave = p.ending === 'reverse' ? endHold + (media.length - 1 - rank[i]) * step : duration;
             const on = t >= a && t < leave;
             show(it, on);
-            if (on) arrive(it, p.arrive, t - a, beat, 0, rects[i]);
+            if (on) arrive(it, p.arrive, t - a, beat, 0.6, rects[i]);
           });
           return {};
         },
@@ -1226,16 +1354,19 @@ const FAMILIES = {
       { type: 'range', key: 'zoom', label: 'Fill', min: 40, max: 100, step: 1, unit: '%' },
       { type: 'seg', key: 'fit', label: 'Fit', options: [['auto', 'Auto'], ['fill', 'Fill'], ['whole', 'Whole']] },
       { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 240, step: 2 },
-      { type: 'seg', key: 'move', label: 'Move', options: [['straight', 'Straight'], ['spring', 'Spring']] },
+      { type: 'seg', key: 'path', label: 'Route', options: [['snake', 'Next door'], ['jump', 'Jump across']] },
       { type: 'seg', key: 'beats', label: 'Beats each', options: [[1, '1'], [2, '2'], [4, '4']] },
-      { type: 'seg', key: 'wide', label: 'Pull back', options: [['on', 'On'], ['off', 'Off']] },
-      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05, show: (p) => p.move === 'spring' },
+      { type: 'seg', key: 'move', label: 'Move in', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
+      { type: 'range', key: 'arc', label: 'Pull back', min: 0, max: 100, step: 1, unit: '%' },
+      { type: 'range', key: 'swing', label: 'Swing', min: 0, max: 30, step: 1, unit: '°' },
+      { type: 'seg', key: 'wide', label: 'Wide shot', options: [['on', 'On'], ['off', 'Off']] },
     ],
-    note: 'Your pieces hang on one wall. The camera moves from one to the next in your order, then pulls back to show them all.',
+    note: 'Your pieces hang on one wall. The camera holds on each, then moves to the next and lands on the beat. Pull back lifts it out mid-move to show the wall; Swing turns the wall into the move.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const n = media.length, cols = Math.min(p.columns, n), rowsN = Math.ceil(n / cols);
-      // Snake through the wall, so every move is to a neighbour.
+      // Snake through the wall, so every move to the next piece is to a neighbour.
       const pieces = media.map((m, i) => {
         const r = Math.floor(i / cols), c = r % 2 ? cols - 1 - (i % cols) : i % cols;
         const it = makeItem(m, 1);
@@ -1248,31 +1379,46 @@ const FAMILIES = {
       const wallW = cols * W + (cols - 1) * p.gap, wallH = rowsN * H + (rowsN - 1) * p.gap;
       const zFill = p.zoom / 100;
       const len = Number(p.beats) * beat;
-      const stops = pieces.map((pc) => ({ x: pc.x, y: pc.y, z: zFill, len }));
+      // Jump across visits the wall in long strides instead of next door.
+      let route = pieces.map((_, i) => i);
+      if (p.path === 'jump' && n > 2) {
+        const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+        let k = Math.floor(n / 2) + 1;
+        while (gcd(k, n) !== 1) k++;
+        route = route.map((i) => (i * k) % n);
+      }
+      const stops = route.map((i) => ({ x: pieces[i].x, y: pieces[i].y, z: zFill, len }));
       if (p.wide === 'on' && n > 1) {
         stops.push({ x: wallW / 2, y: wallH / 2, z: Math.min(zFill, 0.88 * Math.min(W / wallW, H / wallH)), len: len * 2 });
       }
       const starts = stops.map((_, i) => stops.slice(0, i).reduce((s, st) => s + st.len, 0));
       const duration = stops.reduce((s, st) => s + st.len, 0);
+      const D2R = Math.PI / 180;
       return {
         duration,
         hide() { pieces.forEach((pc) => show(pc.it, false)); },
         update(t) {
           let i = starts.findIndex((s, j) => t < s + stops[j].len);
           if (i < 0) i = stops.length - 1;
-          const st = stops[i], prev = stops[(i - 1 + stops.length) % stops.length];
-          const k = t - starts[i];
-          // Each stop starts by travelling from the last one, so the loop closes on itself.
-          const s = p.move === 'spring' ? spring(k, Math.min(st.len, beat * 1.2), p.bounce) : glide(k / (st.len * 0.8));
-          const cx = lerp(prev.x, st.x, s), cy = lerp(prev.y, st.y, s);
-          const z = Math.exp(lerp(Math.log(prev.z), Math.log(st.z), s));
+          const a = stops[i], b = stops[(i + 1) % stops.length];
+          // Hold on this stop, then move so the camera lands on the next one on the beat.
+          const mv = Math.min(Number(p.move) * beat, a.len);
+          const u = t - starts[i] - (a.len - mv);
+          const f = u > 0 ? ease(u / mv, p.snap) : 0;
+          const bell = 4 * f * (1 - f);
+          const dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy);
+          const reach = Math.min(1.6, dist / Math.max(W, H));
+          const cx = lerp(a.x, b.x, f), cy = lerp(a.y, b.y, f);
+          // The camera lifts out over the middle of a move, more for a longer one.
+          const z = Math.exp(lerp(Math.log(a.z), Math.log(b.z), f)) * (1 - 0.62 * (p.arc / 100) * Math.min(1, reach) * bell);
           for (const pc of pieces) {
             const w = pc.w * z, h = pc.h * z;
-            const x = W / 2 + (pc.x - cx) * z - w / 2, y = H / 2 + (pc.y - cy) * z - h / 2;
-            show(pc.it, x < W && y < H && x + w > 0 && y + h > 0);
-            setRect(pc.it, x, y, w, h);
+            show(pc.it, true);
+            setRect(pc.it, W / 2 + (pc.x - cx) * z - w / 2, H / 2 + (pc.y - cy) * z - h / 2, w, h);
           }
-          return {};
+          // The wall turns into the move and comes back square as it lands.
+          const sw = p.swing * D2R * bell * Math.min(1, reach);
+          return { turn: { x: dist ? (dy / dist) * sw : 0, y: dist ? -(dx / dist) * sw : 0 } };
         },
       };
     },
@@ -1282,15 +1428,16 @@ const FAMILIES = {
     label: 'Open',
     controls: [
       { type: 'range', key: 'size', label: 'Tile', min: 10, max: 60, step: 1, unit: '%' },
+      { type: 'seg', key: 'tile', label: 'Tile shape', options: [['frame', 'Frame'], ['own', 'Its own']] },
       { type: 'seg', key: 'spot', label: 'Spot', options: [['centre', 'Centre'], ['wander', 'Wander']] },
-      { type: 'seg', key: 'fit', label: 'Fit', options: [['auto', 'Auto'], ['fill', 'Fill']] },
       { type: 'seg', key: 'show', label: 'Holds', options: [[1, '1'], [2, '2'], [4, '4']] },
       { type: 'seg', key: 'wait', label: 'Tile waits', options: [[0.5, '½'], [1, '1'], [2, '2']] },
       { type: 'seg', key: 'open', label: 'Opens in', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
+      { type: 'seg', key: 'depth', label: 'Camera', options: [['through', 'Push through'], ['still', 'Still']] },
       { type: 'range', key: 'corner', label: 'Corner', min: 0, max: 60, step: 1 },
-      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05 },
     ],
-    note: 'Each piece holds the next one as a small tile, which opens to fill the frame. The last opens back into image 01, so it loops.',
+    note: 'Each piece holds the next as a small tile, which opens on the beat to fill the frame. Its own keeps each piece\'s outline and opens it until it covers the frame. Nothing ever sits in bars. The last opens back into image 01, so it loops.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const n = media.length;
@@ -1298,9 +1445,10 @@ const FAMILIES = {
       const L = A + B + O;
       const its = media.map((m) => makeItem(m, 1));
       const box = Math.min(W, H) * p.size / 100;
+      const shape = (m) => (p.tile === 'own' ? m.aspect : W / H);
       const rnd = mulberry(11 + n);
       const tiles = media.map((m) => {
-        const [w, h] = contain(m.aspect, box, box);
+        const [w, h] = contain(shape(m), box, box);
         let x = (W - w) / 2, y = (H - h) / 2;
         if (p.spot === 'wander') {
           const mg = Math.min(W, H) * 0.08;
@@ -1309,67 +1457,310 @@ const FAMILIES = {
         }
         return { x, y, w, h };
       });
-      // Where each piece ends up: filling the frame, or whole on the ground if a fill would crop it hard.
-      const fillsFrame = media.map((m) => p.fit === 'fill' || fills(m));
-      const ends = media.map((m, i) => {
-        if (fillsFrame[i]) return { x: 0, y: 0, w: W, h: H };
-        const [w, h] = contain(m.aspect, W, H);
+      // Open, every piece covers the frame: the frame's shape exactly, or its own shape grown until it covers.
+      const ends = media.map((m) => {
+        const a = shape(m);
+        const [w, h] = a > W / H ? [H * a, H] : [W, W / a];
         return { x: (W - w) / 2, y: (H - h) / 2, w, h };
       });
-      // A piece shown whole opens on a plate of its own ground, so the last piece never shows round it.
-      const plates = media.map((m, i) => {
-        if (fillsFrame[i]) return null;
+      // A piece on a plain background that a crop would cut into (a wide wordmark, say) sits whole on
+      // a card of its own background colour instead. The colour runs on from its edge, so there's no bar.
+      const plates = media.map((m) => {
+        if (p.tile !== 'frame' || fills(m) || !m.edgeFlat) return null;
         const pl = makeItem(null, 1);
-        pl.material.uniforms.color.value.set(m.edgeFlat ? m.edge : state.ground);
+        pl.material.uniforms.color.value.set(m.edge);
         return pl;
       });
-      const shape = (it, i, w, h) => {
-        if (fillsFrame[i]) setCover(it, Math.max(w, 1), Math.max(h, 1));
-        else it.material.uniforms.crop.value.set(0, 0, 1, 1);
+      const inner = (i, r) => {
+        const [w, h] = contain(media[i].aspect, r.w, r.h);
+        return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
       };
-      const full = (it, i) => {
-        if (plates[i]) { show(plates[i], true); plates[i].renderOrder = 1; plates[i].material.uniforms.radius.value = 0; setRect(plates[i], 0, 0, W, H); }
+      const draw = (i, r, order, radius) => {
+        const it = its[i], pl = plates[i];
         show(it, true);
-        it.renderOrder = 2;
-        it.material.uniforms.radius.value = 0;
-        const e = ends[i];
-        setRect(it, e.x, e.y, e.w, e.h);
-        shape(it, i, e.w, e.h);
+        it.renderOrder = order + 0.5;
+        if (pl) {
+          show(pl, true);
+          pl.renderOrder = order;
+          pl.material.uniforms.radius.value = radius;
+          setRect(pl, r.x, r.y, r.w, r.h);
+          const q = inner(i, r);
+          it.material.uniforms.radius.value = 0;
+          setRect(it, q.x, q.y, q.w, q.h);
+          it.material.uniforms.crop.value.set(0, 0, 1, 1);
+        } else {
+          it.material.uniforms.radius.value = radius;
+          setRect(it, r.x, r.y, r.w, r.h);
+          setCover(it, r.w, r.h);
+        }
       };
-      const groundOf = (i) => (!fillsFrame[i] && media[i].edgeFlat ? { ground: media[i].edge } : {});
+      const lift = p.depth === 'through' ? 0.035 : 0, through = p.depth === 'through' ? 0.1 : 0;
+      const scaled = (r, s) => {
+        const w = r.w * s, h = r.h * s;
+        return { x: W / 2 + (r.x + r.w / 2 - W / 2) * s - w / 2, y: H / 2 + (r.y + r.h / 2 - H / 2) * s - h / 2, w, h };
+      };
       return {
         duration: n === 1 ? A : n * L,
         hide() { its.forEach((it) => show(it, false)); plates.forEach((pl) => pl && show(pl, false)); },
         update(t) {
           its.forEach((it) => show(it, false));
           plates.forEach((pl) => pl && show(pl, false));
-          if (n === 1) { full(its[0], 0); return groundOf(0); }
+          if (n === 1) { draw(0, ends[0], 1, 0); return {}; }
           const i = Math.min(n - 1, Math.floor(t / L)), k = t - i * L, j = (i + 1) % n;
-          full(its[i], i);
+          // The open lands on the beat that starts the next piece's turn.
+          const s = k >= A + B ? ease((k - A - B) / O, p.snap) : 0;
+          // Push through: the camera eases in on the piece it holds, then flies on as the next opens over it.
+          draw(i, scaled(ends[i], 1 + lift * Math.min(1, k / (A + B)) + through * s), 1, 0);
           if (k >= A) {
-            const it = its[j], tl = tiles[j];
-            const s = k >= A + B ? spring(k - A - B, O, p.bounce) : 0;
-            const e = ends[j];
-            const w = lerp(tl.w, e.w, s), h = lerp(tl.h, e.h, s);
-            const pl = plates[j];
-            if (pl) {
-              show(pl, true);
-              pl.renderOrder = 3;
-              pl.material.uniforms.radius.value = lerp(p.corner, 0, clamp(s));
-              setRect(pl, lerp(tl.x, 0, s), lerp(tl.y, 0, s), Math.max(lerp(tl.w, W, s), 0), Math.max(lerp(tl.h, H, s), 0));
-            }
-            show(it, true);
-            it.renderOrder = 4;
-            it.material.uniforms.radius.value = pl ? 0 : lerp(p.corner, 0, clamp(s));
-            setRect(it, lerp(tl.x, e.x, s), lerp(tl.y, e.y, s), Math.max(w, 0), Math.max(h, 0));
-            shape(it, j, w, h);
+            const tl = tiles[j], e = ends[j];
+            draw(j, { x: lerp(tl.x, e.x, s), y: lerp(tl.y, e.y, s), w: lerp(tl.w, e.w, s), h: lerp(tl.h, e.h, s) }, 3, lerp(p.corner, 0, s));
           }
-          return groundOf(i);
+          return {};
+        },
+      };
+    },
+  },
+
+  ticker: {
+    label: 'Ticker',
+    controls: [
+      { type: 'seg', key: 'rows', label: 'Rows', options: [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']] },
+      { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
+      { type: 'range', key: 'size', label: 'Size', min: 10, max: 80, step: 1, unit: '%' },
+      { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 120, step: 2 },
+      { type: 'seg', key: 'motion', label: 'Move', options: [['step', 'Step'], ['glide', 'Glide']] },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05, show: (p) => p.motion === 'step' },
+      { type: 'range', key: 'stagger', label: 'Stagger', min: 0, max: 1, step: 0.05, show: (p) => p.motion === 'step' && p.rows > 1 },
+      { type: 'seg', key: 'dir', label: 'Direction', options: [['alt', 'Alternate'], ['same', 'One way']] },
+      { type: 'range', key: 'angle', label: 'Angle', min: -30, max: 30, step: 1, unit: '°' },
+      { type: 'range', key: 'tilt', label: 'Tilt', min: 0, max: 60, step: 1, unit: '°' },
+    ],
+    note: 'Rows of cards run past like a ticker. Step moves every row on one card a beat, landing on it; Glide runs them at an even speed. Every piece is cropped to the same card.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const [w, h] = cardSize(p.ratio, p.size);
+      const rowsN = Number(p.rows), pitch = w + p.gap;
+      const ang = p.angle * Math.PI / 180, tilt = p.tilt * Math.PI / 180;
+      // Enough cards in each row to run off both sides however the ticker is turned.
+      const span = (W * Math.abs(Math.cos(ang)) + H * Math.abs(Math.sin(ang))) * (1 + p.tilt / 40);
+      const off = Math.max(1, Math.round(media.length / rowsN));
+      const rows = Array.from({ length: rowsN }, (_, r) => deck(Math.ceil(span / pitch) + 3, r * off, Number(p.beats)));
+      const K = rows[0].length;
+      const rig = makeRig();
+      const cards = rows.map((list) => list.map((m) => makeCard(m, rig, w, h)));
+      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.7;
+      return {
+        duration: K * step,
+        hide() { cards.flat().forEach((it) => show(it, false)); },
+        update(t) {
+          rig.rotation.set(-tilt, 0, ang);
+          const { i, u } = stepWindow(t, step, mv);
+          cards.forEach((row, r) => {
+            const dir = p.dir === 'alt' && r % 2 ? -1 : 1;
+            const pos = p.motion === 'glide' ? t / step : i + staggered(u, mv, r, rowsN, p.stagger, p.snap);
+            const y = ((rowsN - 1) / 2 - r) * (h + p.gap);
+            row.forEach((it, c) => {
+              const rel = wrap(c - dir * pos + K / 2, K) - K / 2;
+              show(it, true);
+              place(it, rel * pitch, y, 0, w, h);
+            });
+          });
+          return {};
+        },
+      };
+    },
+  },
+
+  ring: {
+    label: 'Ring',
+    controls: [
+      { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
+      { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
+      { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 160, step: 2 },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[1, '1'], [2, '2'], [4, '4']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
+      { type: 'seg', key: 'dir', label: 'Turns', options: [['left', 'Left'], ['right', 'Right']] },
+      { type: 'range', key: 'tilt', label: 'Tilt', min: -30, max: 30, step: 1, unit: '°' },
+      { type: 'range', key: 'fade', label: 'Depth', min: 0, max: 1, step: 0.05 },
+    ],
+    note: 'Your pieces stand in a ring that turns one card on the beat, bringing each round to the front. Depth sinks the cards at the back toward the ground.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const [w, h] = cardSize(p.ratio, p.size);
+      const list = deck(10, 0, Number(p.beats)), K = list.length;
+      const R = (K * (w + p.gap)) / (2 * Math.PI);
+      const rig = makeRig();
+      const cards = list.map((m) => makeCard(m, rig, w, h, true));
+      const step = Number(p.beats) * beat, mv = Math.min(step, beat * 1.5) * 0.8;
+      const sgn = p.dir === 'left' ? 1 : -1;
+      return {
+        duration: K * step,
+        hide() { cards.forEach((it) => show(it, false)); },
+        update(t) {
+          // Turn the ring about its own middle, and keep the whole ring centred in the frame.
+          const a = p.tilt * Math.PI / 180;
+          rig.rotation.set(a, 0, 0);
+          rig.position.set(0, R * Math.sin(a) * 0.5, -R * Math.cos(a));
+          const { i, u } = stepWindow(t, step, mv);
+          const pos = i + (u > 0 ? ease(u / mv, p.snap) : 0);
+          cards.forEach((it, c) => {
+            const phi = sgn * (c - pos) * (2 * Math.PI / K);
+            show(it, true);
+            place(it, R * Math.sin(phi), 0, R * Math.cos(phi), w, h, 0, phi, 0);
+            sink(it, p.fade * 0.85 * (1 - Math.cos(phi)) / 2);
+          });
+          depthSort(cards);
+          return {};
+        },
+      };
+    },
+  },
+
+  strip: {
+    label: 'Strip',
+    controls: [
+      { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
+      { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
+      { type: 'range', key: 'angle', label: 'Turn', min: 0, max: 85, step: 1, unit: '°' },
+      { type: 'range', key: 'spacing', label: 'Spacing', min: 4, max: 80, step: 1, unit: '%' },
+      { type: 'range', key: 'depth', label: 'Set back', min: 0, max: 100, step: 1, unit: '%' },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
+      { type: 'range', key: 'fade', label: 'Depth', min: 0, max: 1, step: 0.05 },
+    ],
+    note: 'A strip of cards: the one in front faces you, the rest stand turned either side. It steps one card on the beat.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const [w, h] = cardSize(p.ratio, p.size);
+      const list = deck(15, 0, Number(p.beats)), K = list.length;
+      const cards = list.map((m) => makeCard(m, null, w, h));
+      const th = p.angle * Math.PI / 180, back = (p.depth / 100) * w;
+      // The first card either side clears the front one; the rest stack in at the spacing.
+      const first = w / 2 + (w / 2) * Math.cos(th) + w * 0.06, gap = (p.spacing / 100) * w;
+      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.75;
+      return {
+        duration: K * step,
+        hide() { cards.forEach((it) => show(it, false)); },
+        update(t) {
+          const { i, u } = stepWindow(t, step, mv);
+          const pos = i + (u > 0 ? ease(u / mv, p.snap) : 0);
+          cards.forEach((it, c) => {
+            const d = wrap(c - pos + K / 2, K) - K / 2, a = Math.min(1, Math.abs(d)), sg = Math.sign(d);
+            const x = sg * (a * first + Math.max(0, Math.abs(d) - 1) * gap);
+            show(it, true);
+            place(it, x, 0, -back * a, w, h, 0, sg * th * a, 0);
+            sink(it, p.fade * Math.min(1, Math.abs(d) / 4));
+            it.renderOrder = 100 - Math.abs(d);
+          });
+          return {};
+        },
+      };
+    },
+  },
+
+  stack: {
+    label: 'Stack',
+    controls: [
+      { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
+      { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
+      { type: 'range', key: 'count', label: 'In the deck', min: 2, max: 9, step: 1 },
+      { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 60, step: 1, unit: '%' },
+      { type: 'range', key: 'rise', label: 'Rise', min: -20, max: 20, step: 1, unit: '%' },
+      { type: 'seg', key: 'exit', label: 'Front card', options: [['drop', 'Drops'], ['lift', 'Lifts'], ['throw', 'Throws']] },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
+      { type: 'range', key: 'stagger', label: 'Stagger', min: 0, max: 1, step: 0.05 },
+    ],
+    note: 'A deck of your pieces. On the beat the front card goes and the rest step up one after another, the newest coming out of the ground at the back.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const [w, h] = cardSize(p.ratio, p.size);
+      const count = p.count;
+      const list = deck(count + 1, 0, Number(p.beats)), K = list.length;
+      const cards = list.map((m) => makeCard(m, null, w, h));
+      const zs = (p.depth / 100) * h, ys = (p.rise / 100) * h;
+      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.8;
+      return {
+        duration: K * step,
+        hide() { cards.forEach((it) => show(it, false)); },
+        update(t) {
+          const { i, u } = stepWindow(t, step, mv);
+          cards.forEach((it, c) => {
+            const rank = wrap(c - i, K);
+            const f = staggered(u, mv, rank, Math.min(K, count + 1), p.stagger, p.snap);
+            if (rank === 0) {
+              // The front card leaves the frame.
+              const x = p.exit === 'throw' ? f * (W / 2 + w * 0.8) : 0;
+              const y = p.exit === 'drop' ? -f * (H / 2 + h * 0.6) : p.exit === 'lift' ? f * (H / 2 + h * 0.6) : f * h * 0.15;
+              show(it, f < 1);
+              place(it, x, y, 0, w, h, 0, 0, p.exit === 'throw' ? -f * 0.35 : 0);
+              sink(it, 0);
+              it.renderOrder = 200;
+              return;
+            }
+            const d = rank - f;
+            show(it, d <= count - 1);
+            place(it, 0, d * ys, -d * zs, w, h);
+            // Cards further back sink a little; the one coming in rises out of the ground.
+            sink(it, Math.min(1, 0.07 * d + Math.max(0, d - (count - 2))));
+            it.renderOrder = 100 - d;
+          });
+          return {};
+        },
+      };
+    },
+  },
+
+  wheel: {
+    label: 'Wheel',
+    controls: [
+      { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
+      { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
+      { type: 'range', key: 'spread', label: 'Spread', min: 6, max: 40, step: 1, unit: '°' },
+      { type: 'range', key: 'radius', label: 'Radius', min: 60, max: 400, step: 5, unit: '%' },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
+      { type: 'seg', key: 'dir', label: 'Turns', options: [['left', 'Left'], ['right', 'Right']] },
+    ],
+    note: 'Your pieces fan round a wheel with its hub below the frame. It turns one card on the beat, and the card at the top stands straight.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const [w, h] = cardSize(p.ratio, p.size);
+      const sp = p.spread * Math.PI / 180;
+      const list = deck(Math.ceil((2 * Math.PI) / sp), 0, Number(p.beats)), K = list.length;
+      const R = (p.radius / 100) * h;
+      const cards = list.map((m) => makeCard(m, null, w, h));
+      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.75;
+      const sgn = p.dir === 'left' ? 1 : -1;
+      return {
+        duration: K * step,
+        hide() { cards.forEach((it) => show(it, false)); },
+        update(t) {
+          const { i, u } = stepWindow(t, step, mv);
+          const pos = i + (u > 0 ? ease(u / mv, p.snap) : 0);
+          cards.forEach((it, c) => {
+            const d = wrap(c - pos + K / 2, K) - K / 2, phi = sgn * d * sp;
+            show(it, Math.abs(phi) < Math.PI);
+            place(it, R * Math.sin(phi), -R + R * Math.cos(phi), 0, w, h, 0, 0, -phi);
+            it.renderOrder = 100 - Math.abs(d);
+          });
+          return {};
         },
       };
     },
   },
 };
+
+// Settings saved by an older version can name options that have gone; put those back to the default.
+function sanitize() {
+  if (!FAMILIES[state.family]) state.family = DEFAULTS.family;
+  for (const [k, f] of Object.entries(FAMILIES)) {
+    for (const c of f.controls) {
+      if (c.type === 'seg' && !c.options.some(([v]) => String(v) === String(state[k][c.key]))) state[k][c.key] = DEFAULTS[k][c.key];
+    }
+  }
+}
 
 // ── Title card ─────────────────────────────────────
 // Huge type top left on the grid, tiny type bottom left. Lines are balanced
@@ -2002,7 +2393,7 @@ function rebuild() {
 function update(t) {
   t = ((t % total) + total) % total;
   if (t >= contentDur) t = contentDur - 1e-4; // the bars rounded on at the end hold the last frame
-  let ground = state.ground;
+  let ground = state.ground, turn = null;
   const famT = state.titleAt === 'start' ? t - titleDur : t;
   const onTitle = titleItem && (state.titleAt === 'start' ? t < titleDur : t >= (current?.duration || 0));
   if (onTitle || !current) {
@@ -2010,13 +2401,14 @@ function update(t) {
   } else {
     const r = current.update(famT);
     if (r?.ground) ground = r.ground;
+    if (r?.turn) turn = r.turn;
   }
   if (titleItem) titleItem.visible = !!onTitle;
 
   scene.background.set(ground);
   finish.uniforms.ground.value.set(ground);
   updateOverlay(ground);
-  world.rotation.set(THREE.MathUtils.degToRad(state.tiltX), THREE.MathUtils.degToRad(state.tiltY), 0);
+  world.rotation.set(THREE.MathUtils.degToRad(state.tiltX) + (turn?.x || 0), THREE.MathUtils.degToRad(state.tiltY) + (turn?.y || 0), turn?.z || 0);
   camera.fov = state.fov;
   camera.aspect = W / H;
   camDist = (H / 2) / Math.tan(THREE.MathUtils.degToRad(state.fov / 2));
@@ -2025,9 +2417,62 @@ function update(t) {
   camera.updateProjectionMatrix();
 }
 
+// Motion blur: several moments across an open shutter, averaged. A cut inside the shutter
+// would smear two shots together, so only the longest unbroken run of moments is used.
+const rtAccum = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+const accumMat = new THREE.ShaderMaterial({
+  uniforms: { map: { value: rt.texture }, weight: { value: 1 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: 'uniform sampler2D map; uniform float weight; varying vec2 vUv; void main() { gl_FragColor = vec4(texture2D(map, vUv).rgb, 1.0) * weight; }',
+  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
+  transparent: true, depthTest: false, depthWrite: false,
+});
+const accumScene = new THREE.Scene();
+accumScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), accumMat));
+let exportFps = 30;
+// What's on screen, as a string: which cards show and the ground. A change means a cut.
+const shotKey = () => items.map((it) => (it.visible ? 1 : 0)).join('') + scene.background.getHexString();
+
 // t is real seconds into the loop.
 function renderAt(t) {
-  update(toLayout(t));
+  const shutter = state.blur / (exporting ? exportFps : state.fps);
+  const N = shutter > 0 ? (exporting ? 12 : 4) : 1;
+  let times = [t];
+  if (N > 1) {
+    const all = Array.from({ length: N }, (_, j) => t + (j / N) * shutter);
+    const keys = all.map((x) => { update(toLayout(x)); return shotKey(); });
+    let best = [0, 1];
+    for (let a = 0; a < N;) {
+      let b = a + 1;
+      while (b < N && keys[b] === keys[a]) b++;
+      if (b - a > best[1] - best[0]) best = [a, b];
+      a = b;
+    }
+    times = all.slice(best[0], best[1]);
+  }
+  if (times.length === 1) {
+    update(toLayout(times[0]));
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, camera);
+    content.material.uniforms.map.value = rt.texture;
+  } else {
+    renderer.setRenderTarget(rtAccum);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear();
+    accumMat.uniforms.weight.value = 1 / times.length;
+    for (const x of times) {
+      update(toLayout(x));
+      renderer.setRenderTarget(rt);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(rtAccum);
+      renderer.autoClear = false;
+      renderer.render(accumScene, postCam);
+      renderer.autoClear = true;
+    }
+    renderer.setClearColor(0x000000, 1);
+    content.material.uniforms.map.value = rtAccum.texture;
+  }
   const f = finish.uniforms;
   f.grain.value = state.grain;
   f.grainSize.value = state.grainSize;
@@ -2035,8 +2480,6 @@ function renderAt(t) {
   f.dotSize.value = state.dotSize;
   f.levels.value = Number(state.dither);
   f.frame.value = freezeGrain ? 0 : Math.floor((((t % clip) + clip) % clip) * 12); // grain boils at 12 fps
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, camera);
   renderer.setRenderTarget(rtBase);
   renderer.render(comp, compCam);
   renderer.setRenderTarget(rtComp);
@@ -2052,6 +2495,7 @@ function sizeRenderer(scale) {
   rt.setSize(pw, ph);
   rtComp.setSize(pw, ph);
   rtBase.setSize(pw, ph);
+  rtAccum.setSize(pw, ph);
   finish.uniforms.res.value.set(pw, ph);
   finish.uniforms.unit.value = pw / W;
 }
@@ -2248,7 +2692,7 @@ function waveNote() {
   return `Starts at ${mmss(warp.T0)}, ${bars} bar${bars === 1 ? '' : 's'}. Click the wave to start on another bar.`;
 }
 
-const GLOBAL_LIVE = new Set(['tiltX', 'tiltY', 'fov', 'push', 'grain', 'grainSize', 'halftone', 'dotSize', 'dither', 'format', 'scale', 'fps']);
+const GLOBAL_LIVE = new Set(['tiltX', 'tiltY', 'fov', 'push', 'grain', 'grainSize', 'halftone', 'dotSize', 'dither', 'blur', 'format', 'scale', 'fps']);
 
 const CORNERS = [['tl', '↖'], ['tr', '↗'], ['bl', '↙'], ['br', '↘']];
 function sections() {
@@ -2299,6 +2743,7 @@ function sections() {
       { type: 'range', key: 'halftone', label: 'Halftone', min: 0, max: 1, step: 0.01 },
       { type: 'range', key: 'dotSize', label: 'Dot size', min: 4, max: 40, step: 1 },
       { type: 'seg', key: 'dither', label: 'Dither', options: [[0, 'Off'], [2, '2'], [3, '3'], [4, '4'], [8, '8']] },
+      { type: 'range', key: 'blur', label: 'Motion blur', min: 0, max: 1, step: 0.05 },
     ] },
     { title: 'Export', id: 'export', controls: [
       { type: 'seg', key: 'format', label: 'Format', options: [['mp4', 'MP4'], ['gif', 'GIF'], ['png', 'Still']] },
@@ -2528,7 +2973,7 @@ function control(c, scope) {
         chip.className = 'chip'; chip.dataset.i = i;
         const use = document.createElement('button');
         use.textContent = pr.name; use.title = 'Use this look';
-        use.onclick = () => { loadSettings(pr.settings); save(); renderInspector(); rebuild(); };
+        use.onclick = () => { loadSettings(pr.settings); sanitize(); save(); renderInspector(); rebuild(); };
         const del = document.createElement('button');
         del.className = 'chip-x'; del.textContent = '×'; del.title = `Delete ${pr.name}`;
         del.onclick = () => { presets.splice(i, 1); savePresets(); renderInspector(); };
@@ -2640,7 +3085,7 @@ $('busy-cancel').onclick = () => { cancelled = true; if ($('busy-cancel').textCo
 const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
 async function encodeMp4() {
-  const fps = state.fps;
+  const fps = exportFps = state.fps;
   const frames = Math.max(1, Math.round(clip * fps));
   sizeRenderer(state.scale);
   const ok = await canEncodeVideo('avc', { width: canvas.width, height: canvas.height });
@@ -2673,7 +3118,7 @@ async function encodeMp4() {
 }
 
 async function encodeGif() {
-  const fps = 20;
+  const fps = exportFps = 20;
   const frames = Math.max(1, Math.round(clip * fps));
   const [gw] = exportSize();
   sizeRenderer(gw / W);
@@ -2757,7 +3202,7 @@ async function runExport() {
 }
 
 // For checking the tool from the console.
-window.motion = { get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, loadTrack, get track() { return track; }, get player() { return player; }, get clip() { return clip; }, get total() { return total; } };
+window.motion = { sizeRenderer, get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, loadTrack, get track() { return track; }, get player() { return player; }, get clip() { return clip; }, get total() { return total; } };
 
 // ── Start ──────────────────────────────────────────
 await Promise.all([
@@ -2766,6 +3211,7 @@ await Promise.all([
 ]).catch(() => {});
 const savedLogo = localStorage.getItem(LOGO_STORE);
 if (savedLogo) await setLogoFromUrl(savedLogo).catch(() => localStorage.removeItem(LOGO_STORE));
+sanitize();
 renderInspector();
 rebuild();
 requestAnimationFrame(tick);

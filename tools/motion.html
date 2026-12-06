@@ -1,0 +1,1487 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Motion — show your work moving</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    /* geewizz system: same tokens as the portfolio (Figma "Style Guide — geewizz") */
+    --bg: #edebe8;
+    --bg-card: #f5f4f2;
+    --ink: #201e1c;
+    --ink-soft: #474240;
+    --ink-faint: #9b9489;
+    --line: #c8c4bf;
+    --accent-soft: #e2e0dc;
+    --signal: #24dae0;
+    --bad: #a3352b;
+    --shadow: 0 1px 2px rgba(32, 30, 28, 0.06), 0 8px 24px rgba(32, 30, 28, 0.06);
+    --font-sans: 'Geist', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+    --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+    --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .label {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+
+  .app {
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr) 328px;
+    grid-template-rows: 56px minmax(0, 1fr) 52px;
+    height: 100vh;
+  }
+
+  /* Header */
+  .top {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+  }
+  .top h1 {
+    font-size: 26px;
+    font-weight: 500;
+    letter-spacing: -0.045em;
+    line-height: 1;
+    text-transform: lowercase;
+  }
+  .top h1 em { font-style: normal; color: var(--signal); }
+  .top a { color: var(--ink-soft); text-decoration: none; }
+  .top a:hover { color: var(--ink); }
+
+  /* Side panels */
+  .side {
+    grid-row: 2 / 4;
+    overflow-y: auto;
+    background: var(--bg-card);
+  }
+  .side.left { grid-column: 1; border-right: 1px solid var(--line); padding: 16px; }
+  .side.right { grid-column: 3; border-left: 1px solid var(--line); }
+
+  .sec-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .linkish {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+  .linkish:hover { color: var(--ink); }
+  .linkish:disabled { opacity: 0.35; cursor: default; }
+
+  .add {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 14px;
+    border: 1px dashed var(--line);
+    border-radius: 3px;
+    cursor: pointer;
+    margin-bottom: 14px;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .add:hover { border-color: var(--ink); background: var(--bg); }
+  .add strong { font-weight: 500; font-size: 14px; }
+
+  .thumbs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .thumb {
+    position: relative;
+    aspect-ratio: 1;
+    background: var(--accent-soft);
+    border-radius: 2px;
+    overflow: hidden;
+    cursor: grab;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .thumb .n {
+    position: absolute; left: 5px; bottom: 4px;
+    font-family: var(--font-mono); font-size: 10px; color: #fff;
+    mix-blend-mode: difference;
+  }
+  .thumb .x {
+    position: absolute; top: 4px; right: 4px;
+    width: 20px; height: 20px;
+    border: 0; border-radius: 2px;
+    background: var(--ink); color: var(--bg-card);
+    font-size: 12px; line-height: 20px;
+    cursor: pointer;
+    opacity: 0; transition: opacity 0.15s;
+  }
+  .thumb:hover .x { opacity: 1; }
+  .thumb.ghost { opacity: 0.3; }
+
+  /* Stage */
+  .stage {
+    grid-column: 2;
+    grid-row: 2;
+    position: relative;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    min-height: 0;
+  }
+  #view {
+    display: block;
+    box-shadow: var(--shadow);
+    background: #0b0b0b;
+  }
+  .empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+  .empty div { text-align: center; color: #9b9b9b; display: grid; gap: 6px; }
+  .empty strong { font-weight: 500; font-size: 20px; letter-spacing: -0.03em; color: #ededed; }
+  .empty[hidden] { display: none; }
+  body.dragging .stage::after {
+    content: '';
+    position: absolute; inset: 12px;
+    border: 1.5px dashed var(--ink);
+    border-radius: 4px;
+    pointer-events: none;
+  }
+
+  /* Timeline */
+  .timeline {
+    grid-column: 2;
+    grid-row: 3;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 18px;
+    border-top: 1px solid var(--line);
+  }
+  .play {
+    width: 28px; height: 28px;
+    border: 1px solid var(--ink);
+    border-radius: 3px;
+    background: var(--ink);
+    color: var(--bg-card);
+    cursor: pointer;
+    display: grid; place-items: center;
+    flex: none;
+  }
+  .play svg { width: 10px; height: 10px; fill: currentColor; }
+  .time { font-family: var(--font-mono); font-size: 11px; color: var(--ink-soft); white-space: nowrap; min-width: 104px; text-align: right; }
+
+  input[type=range] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 18px;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track { height: 1px; background: var(--line); }
+  input[type=range]::-moz-range-track { height: 1px; background: var(--line); }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 9px; height: 9px;
+    margin-top: -4px;
+    background: var(--ink);
+    border: 0;
+    border-radius: 0;
+  }
+  input[type=range]::-moz-range-thumb { width: 9px; height: 9px; background: var(--ink); border: 0; border-radius: 0; }
+  input[type=range]:focus-visible { outline: none; }
+  input[type=range]:focus-visible::-webkit-slider-thumb { background: var(--signal); }
+
+  /* Inspector */
+  .section { padding: 16px 16px 18px; border-bottom: 1px solid var(--line); }
+  .section > .label { display: block; margin-bottom: 12px; color: var(--ink); }
+  .row { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 30px; }
+  .row + .row { margin-top: 6px; }
+  .row > span { color: var(--ink-soft); }
+  .row.range { grid-template-columns: 72px minmax(0, 1fr) 46px; }
+  .num {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    width: 46px;
+    padding: 4px 6px;
+    text-align: right;
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid transparent;
+    border-radius: 2px;
+    outline: none;
+  }
+  .num:focus { border-color: var(--ink); }
+
+  .seg { display: flex; background: var(--bg); border-radius: 3px; padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .seg button {
+    flex: 1;
+    font: inherit;
+    font-size: 12px;
+    color: var(--ink-soft);
+    background: transparent;
+    border: 0;
+    border-radius: 2px;
+    padding: 6px 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg button:hover { color: var(--ink); }
+  .seg button.on { background: var(--bg-card); color: var(--ink); box-shadow: 0 1px 2px rgba(32, 30, 28, 0.12); }
+  .seg.big button { font-size: 13px; padding: 8px 6px; font-weight: 500; }
+
+  .text {
+    font: inherit;
+    width: 100%;
+    padding: 7px 8px;
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid transparent;
+    border-radius: 2px;
+    outline: none;
+    resize: vertical;
+  }
+  .text:focus { border-color: var(--ink); }
+  .text::placeholder { color: var(--ink-faint); }
+
+  .swatches { display: flex; gap: 6px; align-items: center; }
+  .swatch {
+    width: 22px; height: 22px;
+    border-radius: 2px;
+    border: 1px solid var(--line);
+    cursor: pointer;
+    padding: 0;
+  }
+  .swatch.on { outline: 1.5px solid var(--ink); outline-offset: 2px; }
+  .swatch.any {
+    position: relative;
+    background: conic-gradient(#ff5a4f, #ffd800, #13a751, #00cad9, #6b5bff, #ff72dd, #ff5a4f);
+    overflow: hidden;
+  }
+  .swatch.any input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+
+  .note { margin-top: 10px; color: var(--ink-faint); font-size: 12px; }
+
+  .btn {
+    width: 100%;
+    margin-top: 14px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    border: 1px solid var(--ink);
+    border-radius: 3px;
+    background: var(--ink);
+    color: var(--bg-card);
+    min-height: 42px;
+    cursor: pointer;
+    transition: transform 0.35s var(--ease-spring);
+  }
+  .btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .btn:disabled { opacity: 0.35; cursor: default; }
+
+  /* Export progress */
+  .busy {
+    position: fixed; inset: 0;
+    display: grid; place-items: center;
+    background: rgba(237, 235, 232, 0.72);
+    z-index: 10;
+  }
+  .busy[hidden] { display: none; }
+  .busy .card { background: var(--bg-card); box-shadow: var(--shadow); border-radius: 4px; padding: 24px; width: 320px; display: grid; gap: 14px; }
+  .bar { height: 2px; background: var(--line); }
+  .bar i { display: block; height: 100%; width: 0; background: var(--ink); }
+  .busy .err { color: var(--bad); }
+
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: 56px 50vh auto auto auto; height: auto; }
+    html, body { overflow: auto; }
+    .side, .side.left, .side.right { grid-row: auto; grid-column: 1; }
+    .stage { grid-row: 2; grid-column: 1; }
+    .timeline { grid-column: 1; grid-row: 3; }
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <header class="top">
+    <h1>motion<em>.</em></h1>
+    <a class="label" href="/">All tools</a>
+  </header>
+
+  <aside class="side left">
+    <div class="sec-head">
+      <span class="label">Media</span>
+      <button class="linkish" id="clear" disabled>Clear all</button>
+    </div>
+    <label class="add" for="file">
+      <strong>Add images</strong>
+      <span class="label">Or drop them anywhere</span>
+    </label>
+    <input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
+    <div class="thumbs" id="thumbs"></div>
+  </aside>
+
+  <main class="stage" id="stage">
+    <canvas id="view"></canvas>
+    <div class="empty" id="empty"><div><strong>Drop your images here</strong><span class="label">PNG, JPG or WebP</span></div></div>
+  </main>
+
+  <aside class="side right" id="inspector"></aside>
+
+  <div class="timeline">
+    <button class="play" id="play" aria-label="Pause"></button>
+    <input type="range" id="scrub" min="0" max="1" step="0.0001" value="0" aria-label="Time">
+    <span class="time" id="time">0.00s / 0.00s</span>
+  </div>
+</div>
+
+<div class="busy" id="busy" hidden>
+  <div class="card">
+    <span class="label" id="busy-label">Exporting</span>
+    <div class="bar"><i id="busy-bar"></i></div>
+    <span class="err" id="busy-err" hidden></span>
+    <button class="linkish" id="busy-cancel" style="justify-self: start">Cancel</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js';
+import { Output, Mp4OutputFormat, BufferTarget, CanvasSource, canEncodeVideo } from 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm';
+import { GIFEncoder, quantize, applyPalette } from 'https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm';
+import Sortable from 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/+esm';
+
+THREE.ColorManagement.enabled = false; // colours go through untouched, like a 2D canvas
+
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+
+// ── Geewizz greys (design system tokens) ────────────
+const GROUNDS = ['#0b0b0b', '#121212', '#e6e6e6', '#edebe8'];
+const INK_ON_DARK = '#ededed';
+const INK_ON_LIGHT = '#111111';
+const lum = (hex) => {
+  const c = new THREE.Color(hex);
+  return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+};
+const inkFor = (ground) => (lum(ground) < 0.5 ? INK_ON_DARK : INK_ON_LIGHT);
+
+const RATIOS = { '1:1': [1080, 1080], '4:5': [1080, 1350], '9:16': [1080, 1920], '16:9': [1920, 1080], '3:2': [1800, 1200] };
+
+// ── Motion primitives ──────────────────────────────
+// A damped spring from 0 to 1 that has settled by `dur` seconds.
+// bounce 0 is critically damped (no overshoot); 1 rings a few times.
+function spring(t, dur, bounce = 0) {
+  if (t <= 0) return 0;
+  if (t >= dur) return 1;
+  const zeta = 1 - 0.78 * clamp(bounce);
+  const omega = 6.9 / (zeta * dur);
+  if (zeta >= 0.999) return 1 - (1 + omega * t) * Math.exp(-omega * t);
+  const wd = omega * Math.sqrt(1 - zeta * zeta);
+  return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+}
+const expoOut = (k) => (k >= 1 ? 1 : 1 - Math.pow(2, -10 * k));
+
+function mulberry(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ── State ──────────────────────────────────────────
+const DEFAULTS = {
+  family: 'mosaic',
+  ratio: '4:5',
+  ground: '#0b0b0b',
+  bpm: 98,
+  title: '',
+  caption: '',
+  titleAt: 'end',
+  titleBeats: 4,
+  tiltX: 0, tiltY: 0, fov: 30, push: 0,
+  grain: 0.18, grainSize: 1.5, halftone: 0, dotSize: 9, dither: 0,
+  format: 'mp4', scale: 1, fps: 30,
+  mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', bounce: 0.25 },
+  cuts: { beats: 1, leadHold: 4, fit: 'auto', margin: 120, frameGround: 'work', shot: 'push', pushAmount: 6 },
+  match: { size: 56, align: 'box', beats: 1, ground: 'work' },
+};
+const STORE = 'geewizz-motion-settings';
+const state = structuredClone(DEFAULTS);
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE) || '{}');
+  for (const k of Object.keys(DEFAULTS)) {
+    if (!(k in saved)) continue;
+    if (typeof DEFAULTS[k] === 'object') Object.assign(state[k], saved[k]);
+    else state[k] = saved[k];
+  }
+} catch { /* first visit */ }
+const save = () => localStorage.setItem(STORE, JSON.stringify(state));
+
+const media = []; // { id, name, url, w, h, aspect, tex, avg, edge, vivid, hasAlpha }
+
+// ── Renderer ───────────────────────────────────────
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(state.ground);
+const world = new THREE.Group();
+scene.add(world);
+const camera = new THREE.PerspectiveCamera(30, 1, 1, 1e6);
+const rt = new THREE.WebGLRenderTarget(1, 1, { samples: 4, depthBuffer: false });
+
+const PLANE_VERT = /* glsl */`
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+`;
+// A rectangle with rounded corners, a cover crop and a hard-edged reveal, all antialiased.
+const PLANE_FRAG = /* glsl */`
+  uniform sampler2D map;
+  uniform float hasMap;
+  uniform vec3 color;
+  uniform vec2 size;
+  uniform float radius;
+  uniform float opacity;
+  uniform vec4 crop;
+  uniform vec2 reveal;
+  varying vec2 vUv;
+  float sdRound(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+  void main() {
+    vec2 p = (vUv - 0.5) * size;
+    float r = min(radius, 0.5 * min(size.x, size.y));
+    float d = sdRound(p, 0.5 * size, r);
+    float a = clamp(0.5 - d / max(fwidth(d), 1e-4), 0.0, 1.0);
+    if (reveal.x < 1.0) {
+      float e = reveal.y < 0.5 ? vUv.y : (reveal.y < 1.5 ? 1.0 - vUv.y : (reveal.y < 2.5 ? vUv.x : 1.0 - vUv.x));
+      a *= clamp((reveal.x - e) / max(fwidth(e), 1e-5) + 0.5, 0.0, 1.0);
+    }
+    vec4 c = hasMap > 0.5 ? texture2D(map, crop.xy + vUv * crop.zw) : vec4(color, 1.0);
+    gl_FragColor = vec4(c.rgb, c.a * a * opacity);
+  }
+`;
+
+// Print finish: halftone, ordered dither and grain, in that order.
+const FINISH_FRAG = /* glsl */`
+  uniform sampler2D tDiffuse;
+  uniform vec2 res;
+  uniform float unit;
+  uniform float grain;
+  uniform float grainSize;
+  uniform float halftone;
+  uniform float dotSize;
+  uniform float levels;
+  uniform float frame;
+  uniform vec3 ground;
+  varying vec2 vUv;
+  float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+  float bayer2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
+  float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
+  void main() {
+    vec2 px = vUv * res;
+    vec3 c = texture2D(tDiffuse, vUv).rgb;
+    if (halftone > 0.0) {
+      float s = max(3.0, dotSize * unit);
+      const float k = 0.70710678;
+      vec2 q = vec2(k * px.x - k * px.y, k * px.x + k * px.y);
+      vec2 cell = (floor(q / s) + 0.5) * s;
+      vec2 back = vec2(k * cell.x + k * cell.y, -k * cell.x + k * cell.y);
+      vec3 cc = texture2D(tDiffuse, clamp(back / res, 0.0, 1.0)).rgb;
+      float cover = clamp(length(cc - ground) / 1.732 * 1.9, 0.0, 0.9);
+      float rad = s * sqrt(cover / 3.14159);
+      float dotA = clamp(rad - length(q - cell) + 0.5, 0.0, 1.0);
+      vec3 dotCol = clamp(ground + (cc - ground) / max(cover, 0.22), 0.0, 1.0);
+      c = mix(c, mix(ground, dotCol, dotA), halftone);
+    }
+    if (levels > 1.5) {
+      float b = bayer4(px / max(1.0, unit)) - 0.5;
+      c = floor(c * (levels - 1.0) + 0.5 + b) / (levels - 1.0);
+    }
+    if (grain > 0.0) {
+      float n = hash(floor(px / max(1.0, grainSize * unit)) + frame * 37.0) - 0.5;
+      c += n * grain * 0.35;
+    }
+    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+  }
+`;
+const finish = new THREE.ShaderMaterial({
+  uniforms: {
+    tDiffuse: { value: rt.texture }, res: { value: new THREE.Vector2(1, 1) }, unit: { value: 1 },
+    grain: { value: 0 }, grainSize: { value: 1 }, halftone: { value: 0 }, dotSize: { value: 9 },
+    levels: { value: 0 }, frame: { value: 0 }, ground: { value: new THREE.Color() },
+  },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: FINISH_FRAG,
+  depthTest: false, depthWrite: false,
+});
+const postScene = new THREE.Scene();
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), finish));
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+// ── Frame and scene helpers ────────────────────────
+let W = 1080, H = 1350, pxScale = 1, camDist = 1;
+const GEO = new THREE.PlaneGeometry(1, 1);
+let items = [];
+
+function makeItem(m, order = 0) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      map: { value: m ? m.tex : null }, hasMap: { value: m ? 1 : 0 }, color: { value: new THREE.Color('#000') },
+      size: { value: new THREE.Vector2(1, 1) }, radius: { value: 0 }, opacity: { value: 1 },
+      crop: { value: new THREE.Vector4(0, 0, 1, 1) }, reveal: { value: new THREE.Vector2(1, 0) },
+    },
+    vertexShader: PLANE_VERT, fragmentShader: PLANE_FRAG,
+    transparent: true, depthTest: false, depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(GEO, mat);
+  mesh.renderOrder = order;
+  mesh.userData.media = m;
+  mesh.visible = false;
+  world.add(mesh);
+  items.push(mesh);
+  return mesh;
+}
+
+function clearItems() {
+  for (const it of items) { world.remove(it); it.material.dispose(); }
+  items = [];
+}
+
+// Place by design pixels, origin top left.
+function setRect(it, x, y, w, h) {
+  it.position.set(x + w / 2 - W / 2, H / 2 - (y + h / 2), 0);
+  it.scale.set(Math.max(w, 0.01), Math.max(h, 0.01), 1);
+  it.material.uniforms.size.value.set(w, h);
+}
+
+// Crop the image so it covers a w by h box, centred.
+function setCover(it, w, h) {
+  const m = it.userData.media;
+  if (!m) return;
+  const pa = w / h;
+  let sx = 1, sy = 1;
+  if (m.aspect > pa) sx = pa / m.aspect; else sy = m.aspect / pa;
+  it.material.uniforms.crop.value.set((1 - sx) / 2, (1 - sy) / 2, sx, sy);
+}
+
+// The largest w by h with the image's aspect that fits in a box.
+function contain(aspect, bw, bh) {
+  return aspect > bw / bh ? [bw, bw / aspect] : [bh * aspect, bh];
+}
+
+function show(it, on) { it.visible = on; }
+
+// ── Families ───────────────────────────────────────
+// Each family turns the media and its settings into a timeline:
+// layout() returns { duration, update(t) -> { ground? }, hide() }.
+
+// Neighbours should differ: no same piece side by side, and colours that contrast.
+function mixAssign(n, cols, rows, mediaList, leadCell) {
+  const used = new Array(mediaList.length).fill(0);
+  const out = new Array(n).fill(-1);
+  if (leadCell != null && mediaList.length) { out[leadCell] = 0; used[0] = 1; }
+  const dist = (a, b) => {
+    const x = mediaList[a].avg, y = mediaList[b].avg;
+    return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+  };
+  for (let i = 0; i < n; i++) {
+    if (out[i] !== -1) continue;
+    const r = Math.floor(i / cols), c = i % cols;
+    const nb = [];
+    for (const [dr, dc] of [[0, -1], [-1, 0], [-1, -1], [-1, 1], [0, 1], [1, 0], [1, -1], [1, 1]]) {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+      const v = out[rr * cols + cc];
+      if (v !== -1) nb.push(v);
+    }
+    const all = mediaList.map((_, j) => j);
+    let pool = all.filter((j) => !nb.includes(j));
+    if (!pool.length) pool = all;
+    const least = Math.min(...pool.map((j) => used[j]));
+    pool = pool.filter((j) => used[j] === least);
+    let best = pool[0], bestScore = -1;
+    for (const j of pool) {
+      const score = nb.length ? Math.min(...nb.map((k) => dist(j, k))) : 1 - j / pool.length;
+      if (score > bestScore) { bestScore = score; best = j; }
+    }
+    out[i] = best;
+    used[best]++;
+  }
+  // Then swap pairs while it helps: alike neighbours cost, the same piece side by side costs most.
+  const pairs = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c;
+    if (c + 1 < cols) pairs.push([i, i + 1]);
+    if (r + 1 < rows) pairs.push([i, i + cols]);
+    if (r + 1 < rows && c + 1 < cols) pairs.push([i, i + cols + 1]);
+    if (r + 1 < rows && c > 0) pairs.push([i, i + cols - 1]);
+  }
+  const touching = Array.from({ length: n }, () => []);
+  for (const [a, b] of pairs) { touching[a].push(b); touching[b].push(a); }
+  const pairCost = (a, b) => (a === b ? 10 : Math.exp(-dist(a, b) * 4));
+  const cellCost = (i) => touching[i].reduce((s, j) => s + pairCost(out[i], out[j]), 0);
+  const rnd = mulberry(n * 31 + mediaList.length);
+  for (let k = 0; k < n * 400; k++) {
+    const a = Math.floor(rnd() * n), b = Math.floor(rnd() * n);
+    if (a === b || a === leadCell || b === leadCell || out[a] === out[b]) continue;
+    const before = cellCost(a) + cellCost(b);
+    [out[a], out[b]] = [out[b], out[a]];
+    if (cellCost(a) + cellCost(b) > before) [out[a], out[b]] = [out[b], out[a]];
+  }
+  return out;
+}
+
+const FAMILIES = {
+  mosaic: {
+    label: 'Mosaic',
+    controls: [
+      { type: 'range', key: 'columns', label: 'Columns', min: 2, max: 10, step: 1 },
+      { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 64, step: 1 },
+      { type: 'range', key: 'margin', label: 'Margin', min: 0, max: 160, step: 1 },
+      { type: 'range', key: 'corner', label: 'Corner', min: 0, max: 60, step: 1 },
+      { type: 'seg', key: 'arrange', label: 'Arrange', options: [['mix', 'Mix'], ['order', 'In order']] },
+      { type: 'seg', key: 'order', label: 'Order', options: [['scatter', 'Scatter'], ['rows', 'Rows'], ['centre', 'Centre'], ['diagonal', 'Diagonal']] },
+      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['wipe', 'Wipe'], ['spring', 'Spring']] },
+      { type: 'seg', key: 'pace', label: 'Per beat', options: [[1, '1'], [2, '2'], [4, '4'], [8, '8']] },
+      { type: 'range', key: 'hold', label: 'Hold', min: 0, max: 32, step: 1, unit: 'beats' },
+      { type: 'seg', key: 'ending', label: 'Ending', options: [['open', 'Open'], ['reverse', 'Reverse'], ['cut', 'Cut']] },
+      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05, show: (p) => p.arrive === 'spring' || p.ending === 'open' },
+    ],
+    note: 'Image 01 leads. It sits in the centre and opens to fill the frame.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const cols = p.columns, g = p.gap, mg = p.margin;
+      const tw = (W - 2 * mg - (cols - 1) * g) / cols;
+      const rows = Math.max(1, Math.round((H - 2 * mg + g) / (tw + g)));
+      const th = (H - 2 * mg - (rows - 1) * g) / rows;
+      const n = rows * cols;
+      const cells = [];
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push({ r, c, x: mg + c * (tw + g), y: mg + r * (th + g) });
+      // The lead piece takes the cell nearest the centre.
+      const cx = W / 2, cy = H / 2;
+      let lead = 0, leadD = Infinity;
+      cells.forEach((cl, i) => {
+        const d = Math.hypot(cl.x + tw / 2 - cx, cl.y + th / 2 - cy);
+        if (d < leadD - 0.5) { leadD = d; lead = i; }
+      });
+      const assign = p.arrange === 'mix'
+        ? mixAssign(n, cols, rows, media, lead)
+        : cells.map((_, i) => i % media.length);
+
+      // Arrival order
+      const idx = cells.map((_, i) => i);
+      if (p.order === 'scatter') {
+        const rnd = mulberry(7 + n);
+        for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+      } else if (p.order === 'centre') {
+        idx.sort((a, b) => {
+          const da = Math.hypot(cells[a].x + tw / 2 - cx, cells[a].y + th / 2 - cy);
+          const db = Math.hypot(cells[b].x + tw / 2 - cx, cells[b].y + th / 2 - cy);
+          return da - db || a - b;
+        });
+      } else if (p.order === 'diagonal') {
+        idx.sort((a, b) => (cells[a].r + cells[a].c) - (cells[b].r + cells[b].c) || cells[a].r - cells[b].r);
+      }
+      const rank = new Array(n);
+      idx.forEach((cell, k) => { rank[cell] = k; });
+
+      const pace = Number(p.pace);
+      const arriveAt = (i) => Math.floor(rank[i] / pace) * beat;
+      const assembled = Math.ceil(n / pace) * beat;
+      const endHold = assembled + p.hold * beat;
+      const openDur = 1.5 * beat;
+      let duration = endHold;
+      let leaveAt = () => endHold;
+      if (p.ending === 'open') {
+        // The others stay put while the lead grows over them.
+        duration = endHold + 4 * beat;
+        leaveAt = () => endHold + openDur;
+      }
+      if (p.ending === 'reverse') {
+        leaveAt = (i) => endHold + Math.floor((n - 1 - rank[i]) / pace) * beat;
+        duration = endHold + assembled;
+      }
+
+      const tiles = cells.map((cl, i) => {
+        const it = makeItem(media[assign[i]], i === lead ? 10 : 1);
+        it.material.uniforms.radius.value = p.corner;
+        setRect(it, cl.x, cl.y, tw, th);
+        setCover(it, tw, th);
+        return it;
+      });
+
+      return {
+        duration,
+        hide() { tiles.forEach((it) => show(it, false)); },
+        update(t) {
+          tiles.forEach((it, i) => {
+            const cl = cells[i];
+            const a = arriveAt(i);
+            const isLead = i === lead && p.ending === 'open';
+            const visible = t >= a && (isLead ? t < duration : t < leaveAt(i));
+            show(it, visible);
+            if (!visible) return;
+            const u = it.material.uniforms;
+            let x = cl.x, y = cl.y, w = tw, h = th, radius = p.corner;
+            const k = t - a;
+            u.reveal.value.set(1, 0);
+            if (p.arrive === 'spring') {
+              const s = spring(k, beat * 1.1, p.bounce);
+              x += (w - w * s) / 2; y += (h - h * s) / 2; w *= s; h *= s;
+            } else if (p.arrive === 'wipe') {
+              u.reveal.value.set(expoOut(clamp(k / (beat * 0.8))), 0);
+            }
+            if (isLead && t >= endHold) {
+              const s = spring(t - endHold, openDur, p.bounce);
+              x = lerp(cl.x, 0, s); y = lerp(cl.y, 0, s);
+              w = lerp(tw, W, s); h = lerp(th, H, s);
+              radius = lerp(p.corner, 0, clamp(s));
+              setCover(it, w, h);
+            } else if (isLead) {
+              setCover(it, tw, th);
+            }
+            u.radius.value = radius;
+            setRect(it, x, y, Math.max(w, 0), Math.max(h, 0));
+          });
+          return {};
+        },
+      };
+    },
+  },
+
+  cuts: {
+    label: 'Cuts',
+    controls: [
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[1, '1'], [2, '2'], [4, '4'], [8, '8']] },
+      { type: 'seg', key: 'leadHold', label: 'Lead holds', options: [[1, '1×'], [2, '2×'], [4, '4×'], [8, '8×']] },
+      { type: 'seg', key: 'fit', label: 'Fit', options: [['auto', 'Auto'], ['fill', 'Fill'], ['frame', 'Frame']] },
+      { type: 'range', key: 'margin', label: 'Margin', min: 0, max: 320, step: 2, show: (p) => p.fit !== 'fill' },
+      { type: 'seg', key: 'frameGround', label: 'Ground', options: [['work', 'The work'], ['set', 'Canvas']], show: (p) => p.fit !== 'fill' },
+      { type: 'seg', key: 'shot', label: 'Camera', options: [['still', 'Still'], ['push', 'Push in']] },
+      { type: 'range', key: 'pushAmount', label: 'Push', min: 1, max: 30, step: 1, unit: '%', show: (p) => p.shot === 'push' },
+    ],
+    note: 'One piece per cut, in your order, on the beat. Image 01 holds longer.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      // Fast, then one slow breath on the lead piece.
+      const lens = media.map((_, i) => Number(p.beats) * beat * (i === 0 ? p.leadHold : 1));
+      const starts = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
+      const shots = media.map((m, i) => makeItem(m, 1 + i));
+      return {
+        duration: lens.reduce((a, b) => a + b, 0),
+        hide() { shots.forEach((it) => show(it, false)); },
+        update(t) {
+          let i = starts.findIndex((s, j) => t < s + lens[j]);
+          if (i < 0) i = media.length - 1;
+          const k = clamp((t - starts[i]) / lens[i]);
+          shots.forEach((it, j) => show(it, j === i));
+          const it = shots[i], m = media[i];
+          const s = p.shot === 'push' ? 1 + (p.pushAmount / 100) * k : 1;
+          // Auto fills the frame only when the crop keeps at least 80% of the piece.
+          const kept = Math.min(m.aspect, W / H) / Math.max(m.aspect, W / H);
+          const fill = p.fit === 'fill' || (p.fit === 'auto' && kept >= 0.8 && !m.hasAlpha);
+          if (fill) {
+            const w = W * s, h = H * s;
+            setRect(it, (W - w) / 2, (H - h) / 2, w, h);
+            setCover(it, W, H);
+            return {};
+          }
+          const [bw, bh] = contain(m.aspect, W - 2 * p.margin, H - 2 * p.margin);
+          const w = bw * s, h = bh * s;
+          setRect(it, (W - w) / 2, (H - h) / 2, w, h);
+          it.material.uniforms.crop.value.set(0, 0, 1, 1);
+          return p.frameGround === 'work' && m.edgeFlat ? { ground: m.edge } : {};
+        },
+      };
+    },
+  },
+
+  match: {
+    label: 'Match',
+    controls: [
+      { type: 'range', key: 'size', label: 'Size', min: 20, max: 100, step: 1, unit: '%' },
+      { type: 'seg', key: 'align', label: 'Match by', options: [['box', 'Box'], ['width', 'Width']] },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2'], [4, '4']] },
+      { type: 'seg', key: 'ground', label: 'Ground', options: [['work', 'The work'], ['alternate', 'Alternate'], ['set', 'Canvas']] },
+    ],
+    note: 'Every piece anchored in the same place; the ground changes on each cut. Best with wordmarks and logos.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const cut = Number(p.beats) * beat;
+      const bw = W * p.size / 100, bh = H * p.size / 100;
+      const pieces = media.map((m, i) => {
+        const it = makeItem(m, 1);
+        let [w, h] = p.align === 'width' ? [bw, bw / m.aspect] : contain(m.aspect, bw, bh);
+        setRect(it, (W - w) / 2, (H - h) / 2, w, h);
+        return it;
+      });
+      const vivid = media.map((m) => m.vivid);
+      return {
+        duration: media.length * cut,
+        hide() { pieces.forEach((it) => show(it, false)); },
+        update(t) {
+          const i = Math.min(media.length - 1, Math.floor(t / cut));
+          pieces.forEach((it, j) => show(it, j === i));
+          const m = media[i];
+          if (p.ground === 'alternate') return { ground: i % 2 ? '#e6e6e6' : '#0b0b0b' };
+          if (p.ground === 'work') {
+            if (m.edgeFlat) return { ground: m.edge };
+            if (m.hasAlpha) return { ground: vivid[(i + 1) % vivid.length] };
+          }
+          return {};
+        },
+      };
+    },
+  },
+};
+
+// ── Title card ─────────────────────────────────────
+// Huge type top left on the grid, tiny type bottom left. Lines are balanced
+// so no line is left with a single word.
+function wrapWords(ctx, words, maxW) {
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (line && ctx.measureText(test).width > maxW) { lines.push(line); line = w; } else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function balanced(ctx, text, maxW) {
+  if (text.includes('\n')) return text.split('\n').map((s) => s.trim()).filter(Boolean);
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines = wrapWords(ctx, words, maxW);
+  if (lines.length < 2) return lines;
+  let lo = 0, hi = maxW;
+  for (let i = 0; i < 22; i++) {
+    const mid = (lo + hi) / 2;
+    if (wrapWords(ctx, words, mid).length <= lines.length) hi = mid; else lo = mid;
+  }
+  return wrapWords(ctx, words, hi);
+}
+
+let titleCache = { key: '', tex: null };
+function titleTexture(ink) {
+  const key = [state.title, state.caption, W, H, ink].join('|');
+  if (titleCache.key === key) return titleCache.tex;
+  titleCache.tex?.dispose();
+  const s = Math.min(2, 4096 / Math.max(W, H));
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * s); c.height = Math.round(H * s);
+  const ctx = c.getContext('2d');
+  ctx.scale(s, s);
+  ctx.fillStyle = ink;
+  ctx.textBaseline = 'alphabetic';
+  const m = Math.round(Math.min(W, H) * 0.06);
+  const maxW = W - 2 * m;
+  if (state.title.trim()) {
+    let fs = Math.min(W, H) * 0.24, lines = [];
+    for (; fs > 24; fs *= 0.95) {
+      ctx.font = `500 ${fs}px Geist`;
+      ctx.letterSpacing = `${(-0.045 * fs).toFixed(2)}px`;
+      lines = balanced(ctx, state.title, maxW);
+      const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+      if (lines.length <= 4 && widest <= maxW && lines.length * fs * 0.92 <= H * 0.62) break;
+    }
+    const lh = fs * 0.92;
+    lines.forEach((l, i) => ctx.fillText(l, m - fs * 0.04, m + fs * 0.74 + i * lh));
+  }
+  if (state.caption.trim()) {
+    const fs = Math.max(13, Math.round(Math.min(W, H) * 0.02));
+    ctx.font = `500 ${fs}px "Geist Mono"`;
+    ctx.letterSpacing = `${(0.02 * fs).toFixed(2)}px`;
+    ctx.fillText(state.caption.trim(), m, H - m);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = MAX_ANISO;
+  titleCache = { key, tex };
+  return tex;
+}
+
+// ── Timeline assembly ──────────────────────────────
+let current = null, titleItem = null, total = 2, titleDur = 0, freezeGrain = false;
+
+function rebuild() {
+  clearItems();
+  const [w, h] = RATIOS[state.ratio];
+  W = w; H = h;
+  const beat = 60 / state.bpm;
+  current = FAMILIES[state.family].layout({ p: state[state.family], beat });
+  const hasTitle = !!(state.title.trim() || state.caption.trim());
+  titleDur = hasTitle ? state.titleBeats * beat : 0;
+  titleItem = null;
+  if (hasTitle) {
+    titleItem = makeItem(null, 50);
+    const u = titleItem.material.uniforms;
+    u.map.value = titleTexture(inkFor(state.ground));
+    u.hasMap.value = 1;
+    setRect(titleItem, 0, 0, W, H);
+  }
+  total = (current?.duration || 0) + titleDur || 2;
+  sizeRenderer(previewScale());
+  fitCanvas();
+  $('empty').hidden = media.length > 0 || hasTitle;
+}
+
+function update(t) {
+  t = ((t % total) + total) % total;
+  let ground = state.ground;
+  const famT = state.titleAt === 'start' ? t - titleDur : t;
+  const onTitle = titleItem && (state.titleAt === 'start' ? t < titleDur : t >= (current?.duration || 0));
+  if (onTitle || !current) {
+    current?.hide();
+  } else {
+    const r = current.update(famT);
+    if (r?.ground) ground = r.ground;
+  }
+  if (titleItem) titleItem.visible = !!onTitle;
+
+  scene.background.set(ground);
+  finish.uniforms.ground.value.set(ground);
+  world.rotation.set(THREE.MathUtils.degToRad(state.tiltX), THREE.MathUtils.degToRad(state.tiltY), 0);
+  camera.fov = state.fov;
+  camera.aspect = W / H;
+  camDist = (H / 2) / Math.tan(THREE.MathUtils.degToRad(state.fov / 2));
+  camera.position.set(0, 0, camDist * (1 - (state.push / 100) * (t / total)));
+  camera.near = camDist / 100; camera.far = camDist * 10;
+  camera.updateProjectionMatrix();
+}
+
+function renderAt(t) {
+  update(t);
+  const f = finish.uniforms;
+  f.grain.value = state.grain;
+  f.grainSize.value = state.grainSize;
+  f.halftone.value = state.halftone;
+  f.dotSize.value = state.dotSize;
+  f.levels.value = Number(state.dither);
+  f.frame.value = freezeGrain ? 0 : Math.floor((((t % total) + total) % total) * 12); // grain boils at 12 fps
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+}
+
+function sizeRenderer(scale) {
+  pxScale = scale;
+  const pw = Math.round(W * scale / 2) * 2, ph = Math.round(H * scale / 2) * 2;
+  renderer.setSize(pw, ph, false);
+  rt.setSize(pw, ph);
+  finish.uniforms.res.value.set(pw, ph);
+  finish.uniforms.unit.value = pw / W;
+}
+
+function cssSize() {
+  const r = $('stage').getBoundingClientRect();
+  const pad = 40;
+  const k = Math.min((r.width - pad * 2) / W, (r.height - pad * 2) / H);
+  return [W * k, H * k];
+}
+function previewScale() {
+  const [cw] = cssSize();
+  return clamp((cw * Math.min(2, devicePixelRatio || 1)) / W, 0.2, 1);
+}
+function fitCanvas() {
+  const [cw, ch] = cssSize();
+  canvas.style.width = `${Math.round(cw)}px`;
+  canvas.style.height = `${Math.round(ch)}px`;
+}
+addEventListener('resize', () => { if (exporting) return; sizeRenderer(previewScale()); fitCanvas(); });
+
+// ── Playback ───────────────────────────────────────
+let playing = true, startAt = performance.now(), now = 0, exporting = false;
+const PLAY = '<svg viewBox="0 0 10 10"><path d="M1 0l9 5-9 5z"/></svg>';
+const PAUSE = '<svg viewBox="0 0 10 10"><path d="M1 0h3v10H1zM6 0h3v10H6z"/></svg>';
+function setPlaying(on) {
+  playing = on;
+  if (on) startAt = performance.now() - now * 1000;
+  $('play').innerHTML = on ? PAUSE : PLAY;
+  $('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+}
+$('play').onclick = () => setPlaying(!playing);
+$('scrub').oninput = (e) => { setPlaying(false); now = Number(e.target.value) * total; };
+addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || /INPUT|TEXTAREA|BUTTON/.test(document.activeElement?.tagName)) return;
+  e.preventDefault();
+  setPlaying(!playing);
+});
+setPlaying(true);
+
+function tick(ts) {
+  if (!exporting) {
+    if (playing) now = ((ts - startAt) / 1000) % total;
+    renderAt(now);
+    $('scrub').value = String(now / total);
+    $('time').textContent = `${now.toFixed(2)}s / ${total.toFixed(2)}s`;
+  }
+  requestAnimationFrame(tick);
+}
+
+// ── Media ──────────────────────────────────────────
+let nextId = 1;
+function analyse(img) {
+  const n = 24;
+  const c = document.createElement('canvas');
+  c.width = n; c.height = n;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, n, n);
+  const d = ctx.getImageData(0, 0, n, n).data;
+  const sum = [0, 0, 0, 0], edge = [0, 0, 0, 0];
+  let hasAlpha = false, vivid = null, vividScore = -1;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = (y * n + x) * 4;
+    const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+    if (a < 250) hasAlpha = true;
+    if (a < 128) continue;
+    sum[0] += r; sum[1] += g; sum[2] += b; sum[3]++;
+    if (x === 0 || y === 0 || x === n - 1 || y === n - 1) { edge[0] += r; edge[1] += g; edge[2] += b; edge[3]++; }
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const score = mx ? ((mx - mn) / mx) * (mx / 255) : 0;
+    if (score > vividScore) { vividScore = score; vivid = [r, g, b]; }
+  }
+  const hex = (v) => '#' + v.map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
+  const avg = sum[3] ? [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]] : [0, 0, 0];
+  const em = edge[3] ? [edge[0] / edge[3], edge[1] / edge[3], edge[2] / edge[3]] : avg;
+  // Is the border one flat colour (a real background), or part of the picture?
+  let spread = 0, count = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if (!(x === 0 || y === 0 || x === n - 1 || y === n - 1)) continue;
+    const i = (y * n + x) * 4;
+    if (d[i + 3] < 128) continue;
+    spread += Math.hypot(d[i] - em[0], d[i + 1] - em[1], d[i + 2] - em[2]);
+    count++;
+  }
+  return {
+    avg: avg.map((v) => v / 255),
+    edge: hex(em),
+    edgeFlat: !hasAlpha && count > 0 && spread / count < 22,
+    vivid: vivid ? hex(vivid) : '#0b0b0b',
+    hasAlpha,
+  };
+}
+
+async function loadFile(file) {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const k = Math.min(1, 2400 / Math.max(iw, ih));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(iw * k)); c.height = Math.max(1, Math.round(ih * k));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = MAX_ANISO;
+  return { id: nextId++, name: file.name, url, w: iw, h: ih, aspect: iw / ih, tex, ...analyse(c) };
+}
+
+async function addFiles(files) {
+  const list = [...files].filter((f) => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|avif)$/i.test(f.name));
+  for (const f of list) {
+    try { media.push(await loadFile(f)); } catch (e) { console.warn('could not read', f.name, e); }
+  }
+  renderThumbs();
+  rebuild();
+}
+
+function removeMedia(id) {
+  const i = media.findIndex((m) => m.id === id);
+  if (i < 0) return;
+  const [m] = media.splice(i, 1);
+  m.tex.dispose();
+  URL.revokeObjectURL(m.url);
+  renderThumbs();
+  rebuild();
+}
+
+function renderThumbs() {
+  const box = $('thumbs');
+  box.replaceChildren(...media.map((m, i) => {
+    const el = document.createElement('div');
+    el.className = 'thumb';
+    el.dataset.id = m.id;
+    const img = document.createElement('img');
+    img.src = m.url; img.alt = m.name;
+    const n = document.createElement('span');
+    n.className = 'n'; n.textContent = String(i + 1).padStart(2, '0');
+    const x = document.createElement('button');
+    x.className = 'x'; x.textContent = '×'; x.title = 'Remove';
+    x.onclick = (e) => { e.stopPropagation(); removeMedia(m.id); };
+    el.append(img, n, x);
+    return el;
+  }));
+  $('clear').disabled = !media.length;
+}
+
+Sortable.create($('thumbs'), {
+  animation: 180,
+  ghostClass: 'ghost',
+  onEnd() {
+    const order = [...$('thumbs').children].map((el) => Number(el.dataset.id));
+    media.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    renderThumbs();
+    rebuild();
+  },
+});
+
+$('file').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+$('clear').onclick = () => { [...media].forEach((m) => removeMedia(m.id)); };
+let dragDepth = 0;
+addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files')) { dragDepth++; document.body.classList.add('dragging'); } });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dragging');
+  addFiles(e.dataTransfer.files);
+});
+
+// ── Inspector ──────────────────────────────────────
+const GLOBAL_LIVE = new Set(['tiltX', 'tiltY', 'fov', 'push', 'grain', 'grainSize', 'halftone', 'dotSize', 'dither', 'format', 'scale', 'fps']);
+
+function sections() {
+  const fam = FAMILIES[state.family];
+  return [
+    { controls: [{ type: 'seg', key: 'family', big: true, options: Object.entries(FAMILIES).map(([k, f]) => [k, f.label]) }] },
+    { title: 'Canvas', controls: [
+      { type: 'seg', key: 'ratio', label: 'Size', options: Object.keys(RATIOS).map((r) => [r, r]) },
+      { type: 'colour', key: 'ground', label: 'Ground' },
+    ] },
+    { title: fam.label, scope: state.family, controls: fam.controls, note: fam.note },
+    { title: 'Timing', controls: [{ type: 'range', key: 'bpm', label: 'Tempo', min: 60, max: 180, step: 1, unit: 'bpm' }] },
+    { title: 'Title card', controls: [
+      { type: 'text', key: 'title', label: 'Title', multiline: true },
+      { type: 'text', key: 'caption', label: 'Small text' },
+      { type: 'seg', key: 'titleAt', label: 'When', options: [['start', 'Start'], ['end', 'End']] },
+      { type: 'range', key: 'titleBeats', label: 'Hold', min: 1, max: 16, step: 1, unit: 'beats' },
+    ] },
+    { title: 'Camera', controls: [
+      { type: 'range', key: 'tiltX', label: 'Tilt X', min: -60, max: 60, step: 1, unit: '°' },
+      { type: 'range', key: 'tiltY', label: 'Tilt Y', min: -60, max: 60, step: 1, unit: '°' },
+      { type: 'range', key: 'fov', label: 'Lens', min: 10, max: 90, step: 1, unit: '°' },
+      { type: 'range', key: 'push', label: 'Push in', min: 0, max: 40, step: 1, unit: '%' },
+    ] },
+    { title: 'Finish', controls: [
+      { type: 'range', key: 'grain', label: 'Grain', min: 0, max: 1, step: 0.01 },
+      { type: 'range', key: 'grainSize', label: 'Grain size', min: 1, max: 6, step: 0.5 },
+      { type: 'range', key: 'halftone', label: 'Halftone', min: 0, max: 1, step: 0.01 },
+      { type: 'range', key: 'dotSize', label: 'Dot size', min: 4, max: 40, step: 1 },
+      { type: 'seg', key: 'dither', label: 'Dither', options: [[0, 'Off'], [2, '2'], [3, '3'], [4, '4'], [8, '8']] },
+    ] },
+    { title: 'Export', id: 'export', controls: [
+      { type: 'seg', key: 'format', label: 'Format', options: [['mp4', 'MP4'], ['gif', 'GIF'], ['png', 'Still']] },
+      { type: 'seg', key: 'scale', label: 'Scale', options: [[1, '1×'], [2, '2×']], show: () => state.format !== 'gif' },
+      { type: 'seg', key: 'fps', label: 'Frame rate', options: [[30, '30'], [60, '60']], show: () => state.format === 'mp4' },
+    ] },
+  ];
+}
+
+function getVal(scope, key) { return scope ? state[scope][key] : state[key]; }
+function setVal(scope, key, v) {
+  if (scope) state[scope][key] = v; else state[key] = v;
+  save();
+  if (key === 'family') { renderInspector(); rebuild(); return; }
+  if (!scope && GLOBAL_LIVE.has(key)) { if (key === 'format') { renderInspector(); updateExportButton(); } return; }
+  rebuild();
+  if (scope || key === 'ratio') renderInspector();
+}
+
+function control(c, scope) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  const label = document.createElement('span');
+  label.textContent = c.label || '';
+  const v = getVal(scope, c.key);
+  if (c.type === 'range') {
+    row.classList.add('range');
+    const r = document.createElement('input');
+    r.type = 'range'; r.min = c.min; r.max = c.max; r.step = c.step; r.value = v;
+    const num = document.createElement('input');
+    num.className = 'num'; num.value = v;
+    num.title = c.unit || '';
+    r.oninput = () => { num.value = r.value; setVal(scope, c.key, Number(r.value)); };
+    num.onchange = () => {
+      const x = clamp(Number(num.value) || 0, c.min, c.max);
+      num.value = x; r.value = x; setVal(scope, c.key, x);
+    };
+    row.append(label, r, num);
+  } else if (c.type === 'seg') {
+    const seg = document.createElement('div');
+    seg.className = 'seg' + (c.big ? ' big' : '');
+    for (const [val, text] of c.options) {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.className = String(val) === String(v) ? 'on' : '';
+      b.onclick = () => {
+        seg.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        setVal(scope, c.key, typeof val === 'number' ? val : val);
+      };
+      seg.append(b);
+    }
+    if (!c.label) { row.style.gridTemplateColumns = '1fr'; row.append(seg); } else row.append(label, seg);
+  } else if (c.type === 'text') {
+    const t = document.createElement(c.multiline ? 'textarea' : 'input');
+    t.className = 'text';
+    if (c.multiline) t.rows = 2;
+    t.value = v;
+    let timer;
+    t.oninput = () => { clearTimeout(timer); timer = setTimeout(() => setVal(scope, c.key, t.value), 160); };
+    row.append(label, t);
+  } else if (c.type === 'colour') {
+    const sw = document.createElement('div');
+    sw.className = 'swatches';
+    const pick = document.createElement('input');
+    pick.type = 'color'; pick.value = v; pick.title = 'Any colour';
+    const mark = () => sw.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s.dataset.c === getVal(scope, c.key)));
+    for (const g of GROUNDS) {
+      const b = document.createElement('button');
+      b.className = 'swatch'; b.style.background = g; b.dataset.c = g; b.title = g;
+      b.onclick = () => { setVal(scope, c.key, g); pick.value = g; mark(); };
+      sw.append(b);
+    }
+    pick.oninput = () => { setVal(scope, c.key, pick.value); mark(); };
+    const any = document.createElement('label');
+    any.className = 'swatch any';
+    any.title = 'Any colour';
+    any.append(pick);
+    sw.append(any);
+    const markAny = () => any.classList.toggle('on', !GROUNDS.includes(getVal(scope, c.key)));
+    pick.addEventListener('input', markAny);
+    sw.addEventListener('click', () => queueMicrotask(markAny));
+    queueMicrotask(markAny);
+    row.append(label, sw);
+    queueMicrotask(mark);
+  }
+  return row;
+}
+
+function renderInspector() {
+  const box = $('inspector');
+  const scrollTop = box.scrollTop;
+  box.replaceChildren();
+  for (const s of sections()) {
+    const sec = document.createElement('div');
+    sec.className = 'section';
+    if (s.title) {
+      const h = document.createElement('span');
+      h.className = 'label'; h.textContent = s.title;
+      sec.append(h);
+    }
+    const p = s.scope ? state[s.scope] : state;
+    for (const c of s.controls) {
+      if (c.show && !c.show(p)) continue;
+      sec.append(control(c, s.scope));
+    }
+    if (s.note) {
+      const n = document.createElement('p');
+      n.className = 'note'; n.textContent = s.note;
+      sec.append(n);
+    }
+    if (s.id === 'export') {
+      const b = document.createElement('button');
+      b.className = 'btn'; b.id = 'export-btn';
+      b.onclick = runExport;
+      sec.append(b);
+      const n = document.createElement('p');
+      n.className = 'note'; n.id = 'export-note';
+      sec.append(n);
+    }
+    box.append(sec);
+  }
+  box.scrollTop = scrollTop;
+  updateExportButton();
+}
+
+function exportSize() {
+  if (state.format === 'gif') {
+    const k = Math.sqrt((720 * 720) / (W * H));
+    return [Math.round(W * k / 2) * 2, Math.round(H * k / 2) * 2];
+  }
+  return [W * state.scale, H * state.scale];
+}
+function updateExportButton() {
+  const b = $('export-btn');
+  if (!b) return;
+  b.textContent = { mp4: 'Export MP4', gif: 'Export GIF', png: 'Export still' }[state.format];
+  const [w, h] = exportSize();
+  const fps = state.format === 'gif' ? 20 : state.fps;
+  $('export-note').textContent = state.format === 'png'
+    ? `${w} × ${h}, the frame on screen`
+    : `${w} × ${h} · ${fps} fps · ${total.toFixed(2)}s loop`;
+}
+
+// ── Export ─────────────────────────────────────────
+let cancelled = false;
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+function busy(on, label = '') {
+  $('busy').hidden = !on;
+  $('busy-label').textContent = label;
+  $('busy-bar').style.width = '0%';
+  $('busy-err').hidden = true;
+  $('busy-cancel').textContent = 'Cancel';
+}
+const progress = (k) => { $('busy-bar').style.width = `${(k * 100).toFixed(1)}%`; };
+$('busy-cancel').onclick = () => { cancelled = true; if ($('busy-cancel').textContent === 'Close') busy(false); };
+const nextFrame = () => new Promise((r) => setTimeout(r, 0));
+
+async function encodeMp4() {
+  const fps = state.fps;
+  const frames = Math.max(1, Math.round(total * fps));
+  sizeRenderer(state.scale);
+  const ok = await canEncodeVideo('avc', { width: canvas.width, height: canvas.height });
+  if (!ok) throw new Error(`This browser can't encode ${canvas.width} × ${canvas.height} MP4. Try 1×.`);
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
+  // About 12 Mbps at 1080 × 1350: crisp, and small enough to post.
+  const bitrate = Math.round(canvas.width * canvas.height * fps * 0.28);
+  const source = new CanvasSource(canvas, { codec: 'avc', bitrate, keyFrameInterval: 2 });
+  output.addVideoTrack(source, { frameRate: fps });
+  await output.start();
+  for (let i = 0; i < frames; i++) {
+    if (cancelled) { await output.cancel(); return null; }
+    renderAt(i / fps);
+    await source.add(i / fps, 1 / fps);
+    progress((i + 1) / frames);
+  }
+  await output.finalize();
+  return new Blob([output.target.buffer], { type: 'video/mp4' });
+}
+
+async function encodeGif() {
+  const fps = 20;
+  const frames = Math.max(1, Math.round(total * fps));
+  const [gw] = exportSize();
+  sizeRenderer(gw / W);
+  const w = canvas.width, h = canvas.height;
+  const c2 = document.createElement('canvas');
+  c2.width = w; c2.height = h;
+  const ctx = c2.getContext('2d', { willReadFrequently: true });
+  const grab = (t) => { renderAt(t); ctx.drawImage(canvas, 0, 0); return ctx.getImageData(0, 0, w, h).data; };
+  // Grain holds still in a GIF: a moving grain changes every pixel and the file balloons.
+  freezeGrain = true;
+  try {
+    // One palette for the whole loop, sampled across it, so colours don't flicker.
+    const samples = 8;
+    const pool = new Uint8ClampedArray(w * h * 4 * samples);
+    for (let i = 0; i < samples; i++) pool.set(grab((i + 0.5) / samples * total), i * w * h * 4);
+    const palette = quantize(pool, 255);
+    const clear = palette.length; // one slot kept for "unchanged since last frame"
+    const full = [...palette, [0, 0, 0]];
+    const gif = GIFEncoder();
+    let prev = null;
+    for (let i = 0; i < frames; i++) {
+      if (cancelled) return null;
+      const index = applyPalette(grab(i / fps), palette);
+      let out = index;
+      if (prev) {
+        out = new Uint8Array(index.length);
+        for (let j = 0; j < index.length; j++) out[j] = index[j] === prev[j] ? clear : index[j];
+      }
+      gif.writeFrame(out, w, h, { palette: i === 0 ? full : undefined, delay: 1000 / fps, transparent: !!prev, transparentIndex: clear, dispose: 1 });
+      prev = index;
+      progress((i + 1) / frames);
+      if (i % 3 === 0) await nextFrame();
+    }
+    gif.finish();
+    return new Blob([gif.bytes()], { type: 'image/gif' });
+  } finally {
+    freezeGrain = false;
+  }
+}
+
+async function encodePng() {
+  sizeRenderer(state.scale);
+  renderAt(now);
+  return new Promise((r) => canvas.toBlob(r, 'image/png'));
+}
+
+async function exportBlob(format = state.format) {
+  exporting = true;
+  cancelled = false;
+  try {
+    if (format === 'mp4') return await encodeMp4();
+    if (format === 'gif') return await encodeGif();
+    return await encodePng();
+  } finally {
+    exporting = false;
+    sizeRenderer(previewScale());
+    fitCanvas();
+  }
+}
+
+async function runExport() {
+  if (!media.length && !titleItem) return;
+  busy(true, `Exporting ${state.format === 'png' ? 'still' : state.format.toUpperCase()}`);
+  try {
+    const blob = await exportBlob();
+    if (!blob) { busy(false); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `motion-${state.family}-${state.ratio.replace(':', 'x')}-${stamp()}.${state.format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    busy(false);
+  } catch (e) {
+    console.error(e);
+    $('busy-err').textContent = e.message || 'The export failed.';
+    $('busy-err').hidden = false;
+    $('busy-cancel').textContent = 'Close';
+  }
+}
+
+// For checking the tool from the console.
+window.motion = { state, media, addFiles, renderAt, exportBlob, rebuild, get total() { return total; } };
+
+// ── Start ──────────────────────────────────────────
+await Promise.all([
+  document.fonts.load('500 100px Geist'),
+  document.fonts.load('500 20px "Geist Mono"'),
+]).catch(() => {});
+renderInspector();
+rebuild();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

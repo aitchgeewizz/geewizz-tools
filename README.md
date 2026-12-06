@@ -8,6 +8,7 @@ Live at [tools.geewizz.com.au](https://tools.geewizz.com.au) (when DNS is set up
 
 - **Squish** — drag images in, get small ones out. Compress before emailing or uploading. Runs entirely in your browser.
 - **Reel** — drop images, MP4s or GIFs. Sequence them, time them, add transitions or Ken Burns, download a looping GIF or an MP4. Built for quick showcase reels. Six transition styles, ping-pong, hold ends, separate timing for stills and clips.
+- **Motion** — drop images of your work, pick a layout family (Mosaic, Cuts or Match), tune it with sliders and export a seamless loop as MP4, GIF or a still. Timing is on a tempo, so cuts land on the beat. Built on Three.js, with a print finish (grain, halftone, dither) and exports at 1:1, 4:5, 9:16, 16:9 and 3:2. Runs entirely in your browser.
 - **Transcript** — paste any link (YouTube, TikTok, Instagram, X, Facebook, Apple Podcasts, an audio or video file, an article or a PDF) and get the text plus a Claude summary. Copy it, or send it to a Notion database with the title, channel or site, publish date, tags and notes filled in.
 
 Each tool is a single self-contained HTML file. Open one in a browser, it works. Save it to your desktop and double-click, it still works.
@@ -74,7 +75,9 @@ Design tokens live in `shared/tokens.css`. Tools duplicate them inline so each f
 - JSZip via CDN for archive downloads (Squish)
 - gifenc + gifuct-js via CDN for GIF encode and decode (Reel)
 - mp4-muxer + native WebCodecs for MP4 encode (Reel)
-- SortableJS via CDN for tile reordering (Reel)
+- SortableJS via CDN for tile reordering (Reel, Motion)
+- Three.js via CDN for the Motion stage (WebGL), with a custom shader for the print finish
+- Mediabunny via CDN for MP4 encode (Motion), frame by frame, so exports never drop a frame
 - Hosted on Vercel
 
 ### CDN gotcha

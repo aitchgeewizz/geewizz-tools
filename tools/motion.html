@@ -1752,7 +1752,9 @@ let clipBuffer = null, clipKey = '';
 
 function ensureAudio() {
   if (!actx) {
-    actx = new AudioContext();
+    // 'playback' asks for a roomy output buffer. The smallest one ('interactive', about 5 ms)
+    // runs dry whenever drawing the frame takes a moment, and every gap is a click.
+    actx = new AudioContext({ latencyHint: 'playback' });
     gainNode = actx.createGain();
     gainNode.connect(actx.destination);
   }
@@ -1899,7 +1901,7 @@ function stopAudio() {
 // Where the loop is, by what you can hear.
 function audioNow() {
   if (!srcNode || !anchor || actx.state !== 'running') return null;
-  const heard = actx.currentTime - (actx.outputLatency || actx.baseLatency || 0) - anchor.at;
+  const heard = actx.currentTime - (actx.baseLatency || 0) - (actx.outputLatency || 0) - anchor.at;
   return (((anchor.pos + Math.max(0, heard)) % clip) + clip) % clip;
 }
 

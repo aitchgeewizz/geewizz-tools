@@ -290,6 +290,21 @@
   }
   .swatch.any input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
 
+  .logo-row { display: flex; gap: 10px; align-items: center; }
+  .logo-row img { height: 28px; max-width: 84px; object-fit: contain; background: var(--accent-soft); padding: 3px; border-radius: 2px; }
+  .mini {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+    background: transparent;
+    border: 1px solid var(--ink);
+    border-radius: 2px;
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+  .mini:hover { background: var(--bg); }
   .note { margin-top: 10px; color: var(--ink-faint); font-size: 12px; }
 
   .btn {
@@ -442,6 +457,7 @@ const DEFAULTS = {
   mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', bounce: 0.25 },
   cuts: { beats: 1, leadHold: 4, fit: 'auto', margin: 120, frameGround: 'work', shot: 'push', pushAmount: 6 },
   match: { size: 56, align: 'box', beats: 1, ground: 'work' },
+  overlay: { logoPos: 'tr', logoSize: 12, ink: 'auto', text: '', textPos: 'bl', textSize: 1.8, textFont: 'mono', frame: 0, frameColour: '#0b0b0b', frameCorner: 0 },
 };
 const STORE = 'geewizz-motion-settings';
 const state = structuredClone(DEFAULTS);
@@ -470,6 +486,8 @@ const world = new THREE.Group();
 scene.add(world);
 const camera = new THREE.PerspectiveCamera(30, 1, 1, 1e6);
 const rt = new THREE.WebGLRenderTarget(1, 1, { samples: 4, depthBuffer: false });
+// The overlay pass: the scene set inside its frame, with the logo and text on top.
+const rtComp = new THREE.WebGLRenderTarget(1, 1, { samples: 4, depthBuffer: false });
 
 const PLANE_VERT = /* glsl */`
   varying vec2 vUv;
@@ -485,6 +503,8 @@ const PLANE_FRAG = /* glsl */`
   uniform float opacity;
   uniform vec4 crop;
   uniform vec2 reveal;
+  uniform float tint; uniform float invert; uniform sampler2D under; uniform vec2 res;      // 0 as is, 1 recolour by alpha, 2 recolour by darkness
+  uniform vec3 tintColor;
   varying vec2 vUv;
   float sdRound(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
   void main() {
@@ -497,7 +517,14 @@ const PLANE_FRAG = /* glsl */`
       a *= clamp((reveal.x - e) / max(fwidth(e), 1e-5) + 0.5, 0.0, 1.0);
     }
     vec4 c = hasMap > 0.5 ? texture2D(map, crop.xy + vUv * crop.zw) : vec4(color, 1.0);
+    if (tint > 0.5) {
+      float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+      // 1: the shape as it is. 2: keep the dark marks. 3: keep the light marks.
+      float mask = tint < 1.5 ? c.a : c.a * smoothstep(0.08, 0.7, tint < 2.5 ? 1.0 - l : l);
+      c = vec4(tintColor, mask);
+    }
     gl_FragColor = vec4(c.rgb, c.a * a * opacity);
+    if (invert > 0.5) gl_FragColor.rgb = 1.0 - texture2D(under, gl_FragCoord.xy / res).rgb;
   }
 `;
 
@@ -546,7 +573,7 @@ const FINISH_FRAG = /* glsl */`
 `;
 const finish = new THREE.ShaderMaterial({
   uniforms: {
-    tDiffuse: { value: rt.texture }, res: { value: new THREE.Vector2(1, 1) }, unit: { value: 1 },
+    tDiffuse: { value: rtComp.texture }, res: { value: new THREE.Vector2(1, 1) }, unit: { value: 1 },
     grain: { value: 0 }, grainSize: { value: 1 }, halftone: { value: 0 }, dotSize: { value: 9 },
     levels: { value: 0 }, frame: { value: 0 }, ground: { value: new THREE.Color() },
   },
@@ -563,12 +590,13 @@ let W = 1080, H = 1350, pxScale = 1, camDist = 1;
 const GEO = new THREE.PlaneGeometry(1, 1);
 let items = [];
 
-function makeItem(m, order = 0) {
+function makePlane(m, order = 0) {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       map: { value: m ? m.tex : null }, hasMap: { value: m ? 1 : 0 }, color: { value: new THREE.Color('#000') },
       size: { value: new THREE.Vector2(1, 1) }, radius: { value: 0 }, opacity: { value: 1 },
       crop: { value: new THREE.Vector4(0, 0, 1, 1) }, reveal: { value: new THREE.Vector2(1, 0) },
+      tint: { value: 0 }, invert: { value: 0 }, under: { value: null }, res: { value: new THREE.Vector2(1, 1) }, tintColor: { value: new THREE.Color('#fff') },
     },
     vertexShader: PLANE_VERT, fragmentShader: PLANE_FRAG,
     transparent: true, depthTest: false, depthWrite: false,
@@ -577,6 +605,11 @@ function makeItem(m, order = 0) {
   mesh.renderOrder = order;
   mesh.userData.media = m;
   mesh.visible = false;
+  return mesh;
+}
+
+function makeItem(m, order = 0) {
+  const mesh = makePlane(m, order);
   world.add(mesh);
   items.push(mesh);
   return mesh;
@@ -940,6 +973,170 @@ function titleTexture(ink) {
   return tex;
 }
 
+// ── Overlay: frame, logo and text over every family ─
+// A second pass sets the scene inside its frame and puts the logo and text on top,
+// so they sit still through every cut and still get the print finish.
+const comp = new THREE.Scene();
+comp.background = new THREE.Color('#0b0b0b');
+const compCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
+const content = makePlane(null, 0);
+content.material.uniforms.map.value = rt.texture;
+content.material.uniforms.hasMap.value = 1;
+content.visible = true;
+const logoItem = makePlane(null, 2);
+const textItem = makePlane(null, 3);
+textItem.material.uniforms.hasMap.value = 1;
+textItem.material.uniforms.tint.value = 1;
+comp.add(content);
+// The overlay pass lays the framed picture down whole, then the logo and text on top.
+const rtBase = new THREE.WebGLRenderTarget(1, 1, { samples: 4, depthBuffer: false });
+const overlayScene = new THREE.Scene();
+const baseQuad = makePlane(null, 0);
+baseQuad.material.uniforms.map.value = rtBase.texture;
+baseQuad.material.uniforms.hasMap.value = 1;
+baseQuad.visible = true;
+overlayScene.add(baseQuad, logoItem, textItem);
+
+let logo = null; // { tex, aspect, mark, url }
+
+// Is the mark dark or light? Logo files often carry a background (white, a black
+// badge, a faint wash), so judge the mark against its border, not by transparency alone.
+function logoMark(src) {
+  const n = 32;
+  const c = document.createElement('canvas');
+  c.width = n; c.height = n;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src, 0, 0, n, n);
+  const d = ctx.getImageData(0, 0, n, n).data;
+  const luma = (i) => (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
+  let edgeL = 0, edgeSolid = 0, edgeAll = 0, inL = 0, inN = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = (y * n + x) * 4;
+    const solid = d[i + 3] >= 128;
+    if (x === 0 || y === 0 || x === n - 1 || y === n - 1) {
+      edgeAll++;
+      if (solid) { edgeSolid++; edgeL += luma(i); }
+    } else if (solid) { inN++; inL += luma(i); }
+  }
+  if (edgeSolid > edgeAll / 2) return edgeL / edgeSolid > 0.5 ? 'dark' : 'light';
+  return inN && inL / inN > 0.5 ? 'light' : 'dark';
+}
+const LOGO_STORE = 'geewizz-motion-logo';
+
+async function setLogoFromUrl(url) {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  let iw = img.naturalWidth || 1024, ih = img.naturalHeight || 1024;
+  const k = 1024 / Math.max(iw, ih);
+  const c = document.createElement('canvas');
+  c.width = Math.round(iw * k); c.height = Math.round(ih * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = MAX_ANISO;
+  logo?.tex.dispose();
+  logo = { tex, aspect: c.width / c.height, mark: logoMark(c), url };
+  logoItem.material.uniforms.map.value = tex;
+  logoItem.material.uniforms.hasMap.value = 1;
+}
+async function setLogoFile(file) {
+  const url = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); });
+  await setLogoFromUrl(url);
+  try { localStorage.setItem(LOGO_STORE, url); } catch { /* too big to keep; fine for this visit */ }
+  renderInspector();
+}
+function clearLogo() {
+  logo?.tex.dispose();
+  logo = null;
+  localStorage.removeItem(LOGO_STORE);
+  renderInspector();
+}
+
+let overlayText = { key: '', tex: null, w: 0, h: 0 };
+function overlayTextTexture() {
+  const o = state.overlay;
+  const fs = Math.max(10, Math.min(W, H) * o.textSize / 100);
+  const key = [o.text, o.textFont, fs].join('|');
+  if (overlayText.key === key) return overlayText;
+  overlayText.tex?.dispose();
+  const font = o.textFont === 'mono' ? `500 ${fs}px "Geist Mono"` : `500 ${fs}px Geist`;
+  const spacing = (o.textFont === 'mono' ? 0.02 : -0.02) * fs;
+  const m = document.createElement('canvas').getContext('2d');
+  m.font = font; m.letterSpacing = `${spacing}px`;
+  const w = Math.ceil(m.measureText(o.text.trim()).width) + 2, h = Math.ceil(fs * 1.3);
+  const s = 2;
+  const c = document.createElement('canvas');
+  c.width = w * s; c.height = h * s;
+  const ctx = c.getContext('2d');
+  ctx.scale(s, s);
+  ctx.font = font; ctx.letterSpacing = `${spacing}px`;
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(o.text.trim(), 1, h / 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  overlayText = { key, tex, w, h };
+  textItem.material.uniforms.map.value = tex;
+  return overlayText;
+}
+
+// Corners: in the frame band when it is deep enough, otherwise just inside the picture.
+function corner(pos, w, h, f) {
+  const m = Math.round(Math.min(W, H) * 0.045);
+  const left = pos[1] === 'l', top = pos[0] === 't';
+  if (f > 0 && f >= h + 12) return { x: left ? f : W - f - w, y: top ? (f - h) / 2 : H - f + (f - h) / 2, inBand: true };
+  return { x: left ? f + m : W - f - m - w, y: top ? f + m : H - f - m - h, inBand: false };
+}
+
+// Invert reads the finished picture underneath and flips it, so the mark reads over anything.
+function setInvert(it, on) {
+  const u = it.material.uniforms;
+  u.invert.value = on ? 1 : 0;
+  u.under.value = rtBase.texture;
+  u.res.value.set(rtBase.width, rtBase.height);
+}
+
+function updateOverlay(ground) {
+  const o = state.overlay;
+  compCam.left = -W / 2; compCam.right = W / 2; compCam.top = H / 2; compCam.bottom = -H / 2;
+  compCam.updateProjectionMatrix();
+  const f = Math.min(o.frame, Math.min(W, H) * 0.3);
+  comp.background.set(o.frameColour);
+  const iw = W - 2 * f, ih = H - 2 * f;
+  setRect(baseQuad, 0, 0, W, H);
+  setRect(content, f, f, iw, ih);
+  // The scene keeps its proportions; a frame trims a sliver off the longer side.
+  const pa = iw / ih, ia = W / H;
+  let sx = 1, sy = 1;
+  if (ia > pa) sx = pa / ia; else sy = ia / pa;
+  content.material.uniforms.crop.value.set((1 - sx) / 2, (1 - sy) / 2, sx, sy);
+  content.material.uniforms.radius.value = f > 0 ? o.frameCorner : 0;
+
+  logoItem.visible = !!logo;
+  if (logo) {
+    let lw = W * o.logoSize / 100, lh = lw / logo.aspect;
+    if (lh > H * 0.3) { lh = H * 0.3; lw = lh * logo.aspect; }
+    // With a frame, the logo lives in the band: shrink it to fit rather than spill onto the work.
+    if (f >= 32 && lh > f - 16) { lh = f - 16; lw = lh * logo.aspect; }
+    const c = corner(o.logoPos, lw, lh, f);
+    setRect(logoItem, c.x, c.y, lw, lh);
+    const u = logoItem.material.uniforms;
+    u.tint.value = o.ink === 'original' ? 0 : logo.mark === 'light' ? 3 : 2;
+    u.tintColor.value.set(inkFor(c.inBand ? o.frameColour : ground));
+    setInvert(logoItem, o.ink === 'invert');
+  }
+  textItem.visible = !!o.text.trim();
+  if (textItem.visible) {
+    const t = overlayTextTexture();
+    const c = corner(o.textPos, t.w, t.h, f);
+    setRect(textItem, c.x, c.y, t.w, t.h);
+    textItem.material.uniforms.tintColor.value.set(inkFor(c.inBand ? o.frameColour : ground));
+    setInvert(textItem, o.ink === 'invert');
+  }
+}
+
 // ── Timeline assembly ──────────────────────────────
 let current = null, titleItem = null, total = 2, titleDur = 0, freezeGrain = false;
 
@@ -980,6 +1177,7 @@ function update(t) {
 
   scene.background.set(ground);
   finish.uniforms.ground.value.set(ground);
+  updateOverlay(ground);
   world.rotation.set(THREE.MathUtils.degToRad(state.tiltX), THREE.MathUtils.degToRad(state.tiltY), 0);
   camera.fov = state.fov;
   camera.aspect = W / H;
@@ -1000,6 +1198,10 @@ function renderAt(t) {
   f.frame.value = freezeGrain ? 0 : Math.floor((((t % total) + total) % total) * 12); // grain boils at 12 fps
   renderer.setRenderTarget(rt);
   renderer.render(scene, camera);
+  renderer.setRenderTarget(rtBase);
+  renderer.render(comp, compCam);
+  renderer.setRenderTarget(rtComp);
+  renderer.render(overlayScene, compCam);
   renderer.setRenderTarget(null);
   renderer.render(postScene, postCam);
 }
@@ -1009,6 +1211,8 @@ function sizeRenderer(scale) {
   const pw = Math.round(W * scale / 2) * 2, ph = Math.round(H * scale / 2) * 2;
   renderer.setSize(pw, ph, false);
   rt.setSize(pw, ph);
+  rtComp.setSize(pw, ph);
+  rtBase.setSize(pw, ph);
   finish.uniforms.res.value.set(pw, ph);
   finish.uniforms.unit.value = pw / W;
 }
@@ -1187,6 +1391,7 @@ addEventListener('drop', (e) => {
 // ── Inspector ──────────────────────────────────────
 const GLOBAL_LIVE = new Set(['tiltX', 'tiltY', 'fov', 'push', 'grain', 'grainSize', 'halftone', 'dotSize', 'dither', 'format', 'scale', 'fps']);
 
+const CORNERS = [['tl', '↖'], ['tr', '↗'], ['bl', '↙'], ['br', '↘']];
 function sections() {
   const fam = FAMILIES[state.family];
   return [
@@ -1203,6 +1408,20 @@ function sections() {
       { type: 'seg', key: 'titleAt', label: 'When', options: [['start', 'Start'], ['end', 'End']] },
       { type: 'range', key: 'titleBeats', label: 'Hold', min: 1, max: 16, step: 1, unit: 'beats' },
     ] },
+    { title: 'Overlay', scope: 'overlay', controls: [
+      { type: 'logo', key: 'logo', label: 'Logo' },
+      { type: 'seg', key: 'logoPos', label: 'Logo spot', options: CORNERS, show: () => !!logo },
+      { type: 'range', key: 'logoSize', label: 'Logo size', min: 3, max: 40, step: 0.5, unit: '%', show: () => !!logo },
+
+      { type: 'text', key: 'text', label: 'Text' },
+      { type: 'seg', key: 'textPos', label: 'Text spot', options: CORNERS },
+      { type: 'range', key: 'textSize', label: 'Text size', min: 1, max: 6, step: 0.1, unit: '%' },
+      { type: 'seg', key: 'textFont', label: 'Type', options: [['mono', 'Mono'], ['sans', 'Sans']] },
+      { type: 'seg', key: 'ink', label: 'Ink', options: [['auto', 'Auto'], ['invert', 'Invert'], ['original', 'Logo colour']] },
+      { type: 'range', key: 'frame', label: 'Frame', min: 0, max: 200, step: 2 },
+      { type: 'colour', key: 'frameColour', label: 'Frame fill' },
+      { type: 'range', key: 'frameCorner', label: 'Corner', min: 0, max: 60, step: 1 },
+    ], note: 'Sits still on top of every cut. Auto turns the logo and text light or dark to suit the ground. Invert flips them against the picture underneath, so they read over anything.' },
     { title: 'Camera', controls: [
       { type: 'range', key: 'tiltX', label: 'Tilt X', min: -60, max: 60, step: 1, unit: '°' },
       { type: 'range', key: 'tiltY', label: 'Tilt Y', min: -60, max: 60, step: 1, unit: '°' },
@@ -1230,6 +1449,7 @@ function setVal(scope, key, v, type) {
   save();
   refreshResets();
   if (key === 'family') { renderInspector(); rebuild(); return; }
+  if (scope === 'overlay') return; // drawn fresh every frame
   if (!scope && GLOBAL_LIVE.has(key)) { if (key === 'format') { renderInspector(); updateExportButton(); } return; }
   rebuild();
   // Sliders and text never change which controls show, so the panel stays put while you drag.
@@ -1238,7 +1458,7 @@ function setVal(scope, key, v, type) {
 
 // ── Reset ──────────────────────────────────────────
 const same = (a, b) => String(a) === String(b);
-function sectionKeys(s) { return s.controls.map((c) => c.key).filter((k) => k !== 'family'); }
+function sectionKeys(s) { return s.controls.filter((c) => c.type !== 'logo').map((c) => c.key).filter((k) => k !== 'family'); }
 function isDefault(s) {
   const base = s.scope ? DEFAULTS[s.scope] : DEFAULTS;
   return sectionKeys(s).every((k) => same(getVal(s.scope, k), base[k]));
@@ -1312,6 +1532,25 @@ function control(c, scope) {
     let timer;
     t.oninput = () => { clearTimeout(timer); timer = setTimeout(() => setVal(scope, c.key, t.value, 'text'), 160); };
     row.append(label, t);
+  } else if (c.type === 'logo') {
+    const box = document.createElement('div');
+    box.className = 'logo-row';
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/png,image/svg+xml,image/webp,image/jpeg'; input.hidden = true;
+    input.onchange = () => { if (input.files[0]) setLogoFile(input.files[0]); };
+    const add = document.createElement('button');
+    add.className = 'mini'; add.textContent = logo ? 'Replace' : 'Add logo';
+    add.onclick = () => input.click();
+    if (logo) {
+      const img = document.createElement('img');
+      img.src = logo.url; img.alt = 'Your logo';
+      const rm = document.createElement('button');
+      rm.className = 'linkish'; rm.textContent = 'Remove';
+      rm.onclick = clearLogo;
+      box.append(img, add, rm);
+    } else box.append(add);
+    box.append(input);
+    row.append(label, box);
   } else if (c.type === 'colour') {
     const sw = document.createElement('div');
     sw.className = 'swatches';
@@ -1523,13 +1762,15 @@ async function runExport() {
 }
 
 // For checking the tool from the console.
-window.motion = { state, media, addFiles, renderAt, exportBlob, rebuild, get total() { return total; } };
+window.motion = { get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, get total() { return total; } };
 
 // ── Start ──────────────────────────────────────────
 await Promise.all([
   document.fonts.load('500 100px Geist'),
   document.fonts.load('500 20px "Geist Mono"'),
 ]).catch(() => {});
+const savedLogo = localStorage.getItem(LOGO_STORE);
+if (savedLogo) await setLogoFromUrl(savedLogo).catch(() => localStorage.removeItem(LOGO_STORE));
 renderInspector();
 rebuild();
 requestAnimationFrame(tick);

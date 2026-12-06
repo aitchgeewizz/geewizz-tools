@@ -1745,32 +1745,24 @@ function findBeats(x, sr) {
 }
 let track = null;      // { name, buffer, base, down, scale, startTime, peaks, duration }
 let trackBusy = false;
-let actx = null, gainNode = null, srcNode = null, anchor = null, muted = false;
+let muted = false;
 let warp = null;       // { beats, s, T0, P }
 let clip = 2;          // the loop's real length in seconds
-let clipBuffer = null, clipKey = '';
-
-function ensureAudio() {
-  if (!actx) {
-    // 'playback' asks for a roomy output buffer. The smallest one ('interactive', about 5 ms)
-    // runs dry whenever drawing the frame takes a moment, and every gap is a click.
-    actx = new AudioContext({ latencyHint: 'playback' });
-    gainNode = actx.createGain();
-    gainNode.connect(actx.destination);
-  }
-  if (actx.state === 'suspended') actx.resume();
-  return actx;
-}
+let clipBuffer = null, clipKey = '', clipUrl = '';
+// The preview plays through a plain audio element, not Web Audio. Its buffer is large and lives
+// outside the page, so a busy frame can't starve it: Web Audio crackled while the stage drew.
+const player = new Audio();
+player.loop = true;
+player.preload = 'auto';
 
 const isAudio = (f) => /^audio\//.test(f.type) || /\.(mp3|wav|m4a|aac|ogg|oga|flac|aiff?)$/i.test(f.name);
 
 async function loadTrack(file) {
-  ensureAudio();
   trackBusy = true;
   renderInspector();
   await nextFrame();
   try {
-    const buffer = await actx.decodeAudioData(await file.arrayBuffer());
+    const buffer = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await file.arrayBuffer());
     // Listen in mono at 22 kHz: plenty for finding the beat, and quick.
     const sr = 22050;
     const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buffer.duration * sr)), sr);
@@ -1877,39 +1869,55 @@ function refreshClip() {
     }
   }
   clipBuffer = out;
+  if (clipUrl) URL.revokeObjectURL(clipUrl);
+  clipUrl = URL.createObjectURL(wavBlob(out));
+  player.src = clipUrl;
   return true;
 }
 
+// 16-bit WAV of a buffer, for the audio element.
+function wavBlob(buf) {
+  const ch = buf.numberOfChannels, n = buf.length, sr = buf.sampleRate;
+  const view = new DataView(new ArrayBuffer(44 + n * ch * 2));
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) view.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); view.setUint32(4, 36 + n * ch * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, ch, true);
+  view.setUint32(24, sr, true); view.setUint32(28, sr * ch * 2, true); view.setUint16(32, ch * 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, n * ch * 2, true);
+  const data = [...Array(ch)].map((_, c) => buf.getChannelData(c));
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < ch; c++) {
+      const v = Math.max(-1, Math.min(1, data[c][i]));
+      view.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      o += 2;
+    }
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
 function startAudio(pos) {
-  stopAudio();
-  if (!track || !clipBuffer || exporting) return;
-  ensureAudio();
-  const src = actx.createBufferSource();
-  src.buffer = clipBuffer;
-  src.loop = true; src.loopStart = 0; src.loopEnd = clipBuffer.duration;
-  src.connect(gainNode);
-  gainNode.gain.value = muted ? 0 : 1;
-  const at = actx.currentTime + 0.03;
-  src.start(at, ((pos % clip) + clip) % clip);
-  srcNode = src;
-  anchor = { at, pos };
+  if (!track || !clipBuffer || exporting) { stopAudio(); return; }
+  const go = () => {
+    player.currentTime = ((pos % clip) + clip) % clip;
+    player.muted = muted;
+    // A browser that wants a click first gets one: show Play so the next press brings the sound.
+    player.play().catch((e) => { if (e.name === 'NotAllowedError') setPlaying(false); });
+  };
+  if (player.readyState >= 1) go(); else player.addEventListener('loadedmetadata', go, { once: true });
 }
-function stopAudio() {
-  if (srcNode) { try { srcNode.stop(); } catch { /* already stopped */ } srcNode.disconnect(); }
-  srcNode = null; anchor = null;
-}
+function stopAudio() { player.pause(); }
 // Where the loop is, by what you can hear.
 function audioNow() {
-  if (!srcNode || !anchor || actx.state !== 'running') return null;
-  const heard = actx.currentTime - (actx.baseLatency || 0) - (actx.outputLatency || 0) - anchor.at;
-  return (((anchor.pos + Math.max(0, heard)) % clip) + clip) % clip;
+  if (!track || player.paused || player.seeking || player.readyState < 2) return null;
+  return ((player.currentTime % clip) + clip) % clip;
 }
 
 const SOUND_ON = '<svg viewBox="0 0 14 12"><path d="M0 4h3l4-4v12L3 8H0z"/><path d="M9.5 3.2a4 4 0 0 1 0 5.6M11.3 1.4a6.5 6.5 0 0 1 0 9.2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 const SOUND_OFF = '<svg viewBox="0 0 14 12"><path d="M0 4h3l4-4v12L3 8H0z"/><path d="M9 4l4 4M13 4l-4 4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 function setMuted(on) {
   muted = on;
-  if (gainNode) gainNode.gain.value = on ? 0 : 1;
+  player.muted = on;
   $('sound').innerHTML = on ? SOUND_OFF : SOUND_ON;
   $('sound').setAttribute('aria-label', on ? 'Sound off' : 'Sound on');
 }
@@ -2088,8 +2096,14 @@ setPlaying(true);
 function tick(ts) {
   if (!exporting) {
     if (playing) {
+      now = ((ts - startAt) / 1000) % clip;
+      // Run smoothly on the frame clock, and pull back onto the sound if they drift apart.
       const heard = audioNow();
-      if (heard != null) { now = heard; startAt = ts - now * 1000; } else now = ((ts - startAt) / 1000) % clip;
+      if (heard != null) {
+        let drift = heard - now;
+        if (Math.abs(drift) > clip / 2) drift -= Math.sign(drift) * clip;
+        if (Math.abs(drift) > 0.03) { now = heard; startAt = ts - now * 1000; }
+      }
     }
     renderAt(now);
     $('scrub').value = String(now / clip);
@@ -2743,7 +2757,7 @@ async function runExport() {
 }
 
 // For checking the tool from the console.
-window.motion = { get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, loadTrack, get track() { return track; }, get audio() { return actx?.state; }, get clip() { return clip; }, get total() { return total; } };
+window.motion = { get logo() { return logo; }, state, media, addFiles, setLogoFile, renderAt, exportBlob, rebuild, loadTrack, get track() { return track; }, get player() { return player; }, get clip() { return clip; }, get total() { return total; } };
 
 // ── Start ──────────────────────────────────────────
 await Promise.all([

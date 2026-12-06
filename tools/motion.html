@@ -258,7 +258,17 @@
   }
   .seg button:hover { color: var(--ink); }
   .seg button.on { background: var(--bg-card); color: var(--ink); box-shadow: 0 1px 2px rgba(32, 30, 28, 0.12); }
+  .seg.big { display: grid; grid-template-columns: repeat(4, 1fr); }
   .seg.big button { font-size: 13px; padding: 8px 6px; font-weight: 500; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .chip { display: inline-flex; align-items: center; background: var(--bg); border-radius: 2px; }
+  .chip button { font: inherit; font-size: 12px; color: var(--ink); background: none; border: 0; padding: 5px 3px 5px 9px; cursor: pointer; }
+  .chip .chip-x { padding: 5px 8px 5px 4px; color: var(--ink-faint); }
+  .chip .chip-x:hover { color: var(--bad); }
+  .chip.on { background: var(--ink); }
+  .chip.on button { color: var(--bg-card); }
+  .save-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 
   .text {
     font: inherit;
@@ -457,19 +467,31 @@ const DEFAULTS = {
   mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', bounce: 0.25 },
   cuts: { beats: 1, leadHold: 4, fit: 'auto', margin: 120, frameGround: 'work', shot: 'push', pushAmount: 6 },
   match: { size: 56, align: 'box', beats: 1, ground: 'work' },
+  rows: { count: 3, land: 'centre', arrive: 'cut', beats: 1, hold: 4, axis: 'auto', match: 'edges', sit: 'line', gap: 24, margin: 48, bounce: 0.2 },
+  artboard: { paper: 'grid', cell: 36, lines: 0.6, gap: 1, margin: 2, order: 'order', arrive: 'cut', beats: 0.5, hold: 8, ending: 'cut' },
+  wall: { columns: 4, zoom: 78, fit: 'auto', gap: 40, move: 'spring', beats: 2, wide: 'on', bounce: 0.15 },
+  open: { size: 28, spot: 'centre', fit: 'auto', show: 2, wait: 1, open: 1, corner: 0, bounce: 0.2 },
   overlay: { logoPos: 'tr', logoSize: 12, ink: 'auto', text: '', textPos: 'bl', textSize: 1.8, textFont: 'mono', frame: 0, frameColour: '#0b0b0b', frameCorner: 0 },
 };
 const STORE = 'geewizz-motion-settings';
 const state = structuredClone(DEFAULTS);
-try {
-  const saved = JSON.parse(localStorage.getItem(STORE) || '{}');
+// Put saved settings over the defaults, so settings added later still get a value.
+function loadSettings(saved) {
   for (const k of Object.keys(DEFAULTS)) {
-    if (!(k in saved)) continue;
+    state[k] = structuredClone(DEFAULTS[k]);
+    if (!(k in saved) || typeof saved[k] !== typeof DEFAULTS[k]) continue;
     if (typeof DEFAULTS[k] === 'object') Object.assign(state[k], saved[k]);
     else state[k] = saved[k];
   }
-} catch { /* first visit */ }
+}
+try { loadSettings(JSON.parse(localStorage.getItem(STORE) || '{}')); } catch { /* first visit */ }
 const save = () => localStorage.setItem(STORE, JSON.stringify(state));
+
+// Saved looks: every setting, under a name. Media and the logo stay as they are.
+const PRESET_STORE = 'geewizz-motion-presets';
+let presets = [];
+try { presets = JSON.parse(localStorage.getItem(PRESET_STORE) || '[]'); } catch { presets = []; }
+const savePresets = () => localStorage.setItem(PRESET_STORE, JSON.stringify(presets));
 
 const media = []; // { id, name, url, w, h, aspect, tex, avg, edge, vivid, hasAlpha }
 
@@ -644,6 +666,12 @@ function contain(aspect, bw, bh) {
 
 function show(it, on) { it.visible = on; }
 
+// Fill the frame only when the crop keeps at least 80% of the piece.
+function fills(m) {
+  const kept = Math.min(m.aspect, W / H) / Math.max(m.aspect, W / H);
+  return kept >= 0.8 && !m.hasAlpha;
+}
+
 // ── Families ───────────────────────────────────────
 // Each family turns the media and its settings into a timeline:
 // layout() returns { duration, update(t) -> { ground? }, hide() }.
@@ -702,6 +730,94 @@ function mixAssign(n, cols, rows, mediaList, leadCell) {
     if (cellCost(a) + cellCost(b) > before) [out[a], out[b]] = [out[b], out[a]];
   }
   return out;
+}
+
+// Split a list into r runs in order, each run's total as close to even as it can be.
+function partition(values, r) {
+  const n = values.length;
+  const P = [0];
+  values.forEach((v, i) => P.push(P[i] + v));
+  const target = P[n] / r;
+  const cost = (i, j) => (P[j] - P[i] - target) ** 2;
+  const dp = Array.from({ length: r + 1 }, () => new Array(n + 1).fill(Infinity));
+  const from = Array.from({ length: r + 1 }, () => new Array(n + 1).fill(0));
+  dp[0][0] = 0;
+  for (let k = 1; k <= r; k++) for (let j = k; j <= n; j++) for (let i = k - 1; i < j; i++) {
+    const c = dp[k - 1][i] + cost(i, j);
+    if (c < dp[k][j]) { dp[k][j] = c; from[k][j] = i; }
+  }
+  const runs = [];
+  for (let k = r, j = n; k > 0; k--) { const i = from[k][j]; runs.unshift([...Array(j - i).keys()].map((x) => x + i)); j = i; }
+  return runs;
+}
+
+// Slot order for a row: centre out puts the first piece in the middle, the rest either side.
+function slotOrder(size, land) {
+  const slots = [...Array(size).keys()];
+  if (land !== 'centre') return slots;
+  const mid = (size - 1) / 2;
+  return slots.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid) || a - b);
+}
+
+// A camera glide: speeds up, holds a steady speed, slows down. Straight, like a dolly on a track.
+function glide(k, a = 0.25) {
+  k = clamp(k);
+  const v = 1 / (1 - a);
+  if (k < a) return 0.5 * (v / a) * k * k;
+  if (k < 1 - a) return 0.5 * v * a + v * (k - a);
+  return 1 - 0.5 * (v / a) * (1 - k) ** 2;
+}
+
+// Graph paper, drawn once per size and ground. Every fifth line is stronger.
+let paperCache = { key: '', tex: null };
+function paperTexture(kind, cell, strength, ink, ox, oy) {
+  const key = [kind, cell, strength, ink, W, H].join('|');
+  if (paperCache.key === key) return paperCache.tex;
+  paperCache.tex?.dispose();
+  const s = Math.min(2, 4096 / Math.max(W, H));
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * s); c.height = Math.round(H * s);
+  const ctx = c.getContext('2d');
+  ctx.scale(s, s);
+  const C = Math.round((W - 2 * ox) / cell), R = Math.round((H - 2 * oy) / cell);
+  const [r, g, b] = new THREE.Color(ink).toArray().map((v) => Math.round(v * 255));
+  const tone = (a) => `rgba(${r},${g},${b},${a})`;
+  if (kind === 'grid') {
+    const lw = 1 / s;
+    for (let i = 0; i <= C; i++) {
+      ctx.fillStyle = tone(strength * (i % 5 === 0 ? 0.5 : 0.26));
+      ctx.fillRect(ox + i * cell - lw / 2, 0, i % 5 === 0 ? lw * 2 : lw, H);
+    }
+    for (let j = 0; j <= R; j++) {
+      ctx.fillStyle = tone(strength * (j % 5 === 0 ? 0.5 : 0.26));
+      ctx.fillRect(0, oy + j * cell - lw / 2, W, j % 5 === 0 ? lw * 2 : lw);
+    }
+  } else if (kind === 'dots') {
+    ctx.fillStyle = tone(strength * 0.7);
+    const rad = Math.max(1.1, cell * 0.045);
+    for (let i = 0; i <= C; i++) for (let j = 0; j <= R; j++) {
+      ctx.beginPath(); ctx.arc(ox + i * cell, oy + j * cell, rad, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = MAX_ANISO;
+  paperCache = { key, tex };
+  return tex;
+}
+
+// The arrival every family shares: a hard cut, a wipe up, or a spring from the centre.
+function arrive(it, how, k, beat, bounce, rect) {
+  const u = it.material.uniforms;
+  let { x, y, w, h } = rect;
+  u.reveal.value.set(1, 0);
+  if (how === 'spring') {
+    const s = spring(k, beat * 1.1, bounce);
+    x += (w - w * s) / 2; y += (h - h * s) / 2; w *= s; h *= s;
+  } else if (how === 'wipe') {
+    u.reveal.value.set(expoOut(clamp(k / (beat * 0.8))), 0);
+  }
+  setRect(it, x, y, Math.max(w, 0), Math.max(h, 0));
 }
 
 const FAMILIES = {
@@ -902,6 +1018,334 @@ const FAMILIES = {
             if (m.hasAlpha) return { ground: vivid[(i + 1) % vivid.length] };
           }
           return {};
+        },
+      };
+    },
+  },
+
+  rows: {
+    label: 'Rows',
+    controls: [
+      { type: 'seg', key: 'count', label: 'Per row', options: [[2, '2'], [3, '3'], [4, '4'], [5, '5']] },
+      { type: 'seg', key: 'land', label: 'Landing', options: [['centre', 'Centre out'], ['order', 'In order']] },
+      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['wipe', 'Wipe'], ['spring', 'Spring']] },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'hold', label: 'Hold', min: 0, max: 16, step: 1, unit: 'beats' },
+      { type: 'seg', key: 'axis', label: 'Direction', options: [['auto', 'Auto'], ['across', 'Across'], ['down', 'Down']] },
+      { type: 'seg', key: 'match', label: 'Line up', options: [['edges', 'Edges'], ['slots', 'Even']] },
+      { type: 'seg', key: 'sit', label: 'Sit', options: [['line', 'On a line'], ['middle', 'Centred']] },
+      { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 120, step: 2 },
+      { type: 'range', key: 'margin', label: 'Margin', min: 0, max: 240, step: 2 },
+      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05, show: (p) => p.arrive === 'spring' },
+    ],
+    note: 'Pieces land 1, 2, 3 into a row on the beat, then cut to the next row. Each row starts with the next piece in your order.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const n = media.length;
+      const groupsN = Math.ceil(n / Math.min(Number(p.count), n));
+      // Share the pieces out evenly, so the last row isn't left with one.
+      const sizes = Array.from({ length: groupsN }, (_, g) => Math.floor(n / groupsN) + (g < n % groupsN ? 1 : 0));
+      const step = Number(p.beats) * beat;
+      let from = 0, start = 0;
+      const groups = sizes.map((size) => {
+        const list = media.slice(from, from + size);
+        from += size;
+        const slotOf = slotOrder(size, p.land); // the j-th piece to land goes in slot slotOf[j]
+        const bySlot = new Array(size);
+        slotOf.forEach((slot, j) => { bySlot[slot] = j; });
+        const aw = W - 2 * p.margin, ah = H - 2 * p.margin, gaps = p.gap * (size - 1);
+        // Work along the line: across a row, or down a column. r is each piece's length per unit of thickness.
+        const lay = (down) => {
+          const L = down ? ah : aw, T = down ? aw : ah;
+          const r = list.map((m) => (down ? 1 / m.aspect : m.aspect));
+          let along, thick;
+          if (p.match === 'slots') {
+            const slot = (L - gaps) / size;
+            thick = r.map((x) => slot / x);
+            const k = Math.min(1, T / Math.max(...thick));
+            along = r.map(() => slot * k); thick = thick.map((t) => t * k);
+          } else {
+            const t = Math.min((L - gaps) / r.reduce((a, b) => a + b, 0), T);
+            along = r.map((x) => t * x); thick = r.map(() => t);
+          }
+          const area = along.reduce((s, a, j) => s + a * thick[j], 0);
+          return { down, along, thick, area };
+        };
+        const across = lay(false), downL = lay(true);
+        // Auto runs down a tall frame like 9:16 and across everything else.
+        const ln = p.axis === 'down' || (p.axis === 'auto' && H > W * 1.4) ? downL : across;
+        const lineLen = bySlot.reduce((s, j) => s + ln.along[j], 0) + gaps;
+        const maxT = Math.max(...ln.thick);
+        let cur = ((ln.down ? H : W) - lineLen) / 2;
+        const tiles = [];
+        for (const j of bySlot) {
+          const a = ln.along[j], t = ln.thick[j];
+          // On a line: rows stand on a shared baseline, columns share a left edge.
+          const c = p.sit === 'line' ? (ln.down ? (W - maxT) / 2 : (H + maxT) / 2 - t) : ((ln.down ? W : H) - t) / 2;
+          const rect = ln.down ? { x: c, y: cur, w: t, h: a } : { x: cur, y: c, w: a, h: t };
+          tiles.push({ it: makeItem(list[j], 1), j, rect });
+          cur += a + p.gap;
+        }
+        const g = { tiles, start, dur: size * step + p.hold * beat };
+        start += g.dur;
+        return g;
+      });
+      return {
+        duration: start,
+        hide() { groups.forEach((g) => g.tiles.forEach((tl) => show(tl.it, false))); },
+        update(t) {
+          let gi = groups.findIndex((g) => t < g.start + g.dur);
+          if (gi < 0) gi = groups.length - 1;
+          groups.forEach((g, i) => {
+            g.tiles.forEach((tl) => {
+              const k = t - g.start - tl.j * step;
+              const on = i === gi && k >= 0;
+              show(tl.it, on);
+              if (on) arrive(tl.it, p.arrive, k, beat, p.bounce, tl.rect);
+            });
+          });
+          return {};
+        },
+      };
+    },
+  },
+
+  artboard: {
+    label: 'Artboard',
+    controls: [
+      { type: 'seg', key: 'paper', label: 'Paper', options: [['grid', 'Grid'], ['dots', 'Dots'], ['plain', 'Plain']] },
+      { type: 'range', key: 'cell', label: 'Grid size', min: 12, max: 120, step: 2 },
+      { type: 'range', key: 'lines', label: 'Lines', min: 0, max: 1, step: 0.05, show: (p) => p.paper !== 'plain' },
+      { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 4, step: 1, unit: 'squares' },
+      { type: 'range', key: 'margin', label: 'Margin', min: 0, max: 8, step: 1, unit: 'squares' },
+      { type: 'seg', key: 'order', label: 'Build', options: [['order', 'In order'], ['scatter', 'Scatter'], ['size', 'Big first']] },
+      { type: 'seg', key: 'arrive', label: 'Arrive', options: [['cut', 'Cut'], ['wipe', 'Wipe']] },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.25, '¼'], [0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'hold', label: 'Hold', min: 0, max: 32, step: 1, unit: 'beats' },
+      { type: 'seg', key: 'ending', label: 'Ending', options: [['cut', 'Cut'], ['reverse', 'Reverse']] },
+    ],
+    note: 'Flat pieces build up on graph paper, each kept whole and lined up with the squares.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const cell = p.cell;
+      const C = Math.floor(W / cell), R = Math.floor(H / cell);
+      const ox = (W - C * cell) / 2, oy = (H - R * cell) / 2;
+      const paper = makeItem(null, 0);
+      if (p.paper !== 'plain') {
+        const u = paper.material.uniforms;
+        u.map.value = paperTexture(p.paper, cell, p.lines, inkFor(state.ground), ox, oy);
+        u.hasMap.value = 1;
+        setRect(paper, 0, 0, W, H);
+      }
+      const Cw = Math.max(1, C - 2 * p.margin), Rh = Math.max(1, R - 2 * p.margin), g = p.gap;
+      const aspects = media.map((m) => m.aspect);
+      // Try every number of rows and keep the one that fills the page best.
+      let best = null;
+      for (let r = 1; r <= media.length; r++) {
+        const runs = partition(aspects, r);
+        const hs = runs.map((run) => (Cw - g * (run.length - 1)) / run.reduce((s, i) => s + aspects[i], 0));
+        const total = hs.reduce((a, b) => a + b, 0) + g * (r - 1);
+        const fit = Math.min(Rh / total, total / Rh);
+        if (!best || fit > best.fit) best = { runs, hs, fit };
+      }
+      const k = Math.min(1, (Rh - g * (best.runs.length - 1)) / best.hs.reduce((a, b) => a + b, 0));
+      // Heights snap to whole squares; widths stay true to each piece.
+      const rowsLaid = best.runs.map((run, ri) => {
+        let h = Math.max(1, Math.floor(best.hs[ri] * k));
+        const span = (hh) => run.reduce((s, i) => s + Math.ceil(hh * aspects[i] - 1e-6), 0) + g * (run.length - 1);
+        while (h > 1 && span(h) > Cw) h--;
+        return { run, h, span: span(h) };
+      });
+      const usedH = rowsLaid.reduce((s, rl) => s + rl.h, 0) + g * (rowsLaid.length - 1);
+      let yc = Math.floor((Rh - usedH) / 2);
+      const rects = new Array(media.length);
+      for (const rl of rowsLaid) {
+        let xc = Math.floor((Cw - rl.span) / 2);
+        for (const i of rl.run) {
+          const w = rl.h * cell * aspects[i];
+          rects[i] = { x: ox + (p.margin + xc) * cell, y: oy + (p.margin + yc) * cell, w, h: rl.h * cell };
+          xc += Math.ceil(rl.h * aspects[i] - 1e-6) + g;
+        }
+        yc += rl.h + g;
+      }
+      const order = media.map((_, i) => i);
+      if (p.order === 'scatter') {
+        const rnd = mulberry(5 + media.length);
+        for (let i = order.length - 1; i > 1; i--) { const j = 1 + Math.floor(rnd() * i); [order[i], order[j]] = [order[j], order[i]]; }
+      } else if (p.order === 'size') {
+        order.sort((a, b) => rects[b].w * rects[b].h - rects[a].w * rects[a].h || a - b);
+      }
+      const rank = new Array(media.length);
+      order.forEach((i, r) => { rank[i] = r; });
+      const step = Number(p.beats) * beat;
+      const built = media.length * step;
+      const endHold = built + p.hold * beat;
+      const duration = p.ending === 'reverse' ? endHold + built : endHold;
+      const pieces = media.map((m, i) => makeItem(m, 1 + rank[i]));
+      return {
+        duration,
+        hide() { show(paper, false); pieces.forEach((it) => show(it, false)); },
+        update(t) {
+          show(paper, p.paper !== 'plain');
+          pieces.forEach((it, i) => {
+            const a = rank[i] * step;
+            const leave = p.ending === 'reverse' ? endHold + (media.length - 1 - rank[i]) * step : duration;
+            const on = t >= a && t < leave;
+            show(it, on);
+            if (on) arrive(it, p.arrive, t - a, beat, 0, rects[i]);
+          });
+          return {};
+        },
+      };
+    },
+  },
+
+  wall: {
+    label: 'Push',
+    controls: [
+      { type: 'range', key: 'columns', label: 'Columns', min: 1, max: 8, step: 1 },
+      { type: 'range', key: 'zoom', label: 'Fill', min: 40, max: 100, step: 1, unit: '%' },
+      { type: 'seg', key: 'fit', label: 'Fit', options: [['auto', 'Auto'], ['fill', 'Fill'], ['whole', 'Whole']] },
+      { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 240, step: 2 },
+      { type: 'seg', key: 'move', label: 'Move', options: [['straight', 'Straight'], ['spring', 'Spring']] },
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[1, '1'], [2, '2'], [4, '4']] },
+      { type: 'seg', key: 'wide', label: 'Pull back', options: [['on', 'On'], ['off', 'Off']] },
+      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05, show: (p) => p.move === 'spring' },
+    ],
+    note: 'Your pieces hang on one wall. The camera moves from one to the next in your order, then pulls back to show them all.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const n = media.length, cols = Math.min(p.columns, n), rowsN = Math.ceil(n / cols);
+      // Snake through the wall, so every move is to a neighbour.
+      const pieces = media.map((m, i) => {
+        const r = Math.floor(i / cols), c = r % 2 ? cols - 1 - (i % cols) : i % cols;
+        const it = makeItem(m, 1);
+        let [w, h] = [W, H];
+        if (p.fit === 'whole') [w, h] = contain(m.aspect, W * 0.84, H * 0.84);
+        else if (p.fit === 'auto' && !fills(m)) [w, h] = contain(m.aspect, W, H);
+        else setCover(it, W, H);
+        return { it, x: c * (W + p.gap) + W / 2, y: r * (H + p.gap) + H / 2, w, h };
+      });
+      const wallW = cols * W + (cols - 1) * p.gap, wallH = rowsN * H + (rowsN - 1) * p.gap;
+      const zFill = p.zoom / 100;
+      const len = Number(p.beats) * beat;
+      const stops = pieces.map((pc) => ({ x: pc.x, y: pc.y, z: zFill, len }));
+      if (p.wide === 'on' && n > 1) {
+        stops.push({ x: wallW / 2, y: wallH / 2, z: Math.min(zFill, 0.88 * Math.min(W / wallW, H / wallH)), len: len * 2 });
+      }
+      const starts = stops.map((_, i) => stops.slice(0, i).reduce((s, st) => s + st.len, 0));
+      const duration = stops.reduce((s, st) => s + st.len, 0);
+      return {
+        duration,
+        hide() { pieces.forEach((pc) => show(pc.it, false)); },
+        update(t) {
+          let i = starts.findIndex((s, j) => t < s + stops[j].len);
+          if (i < 0) i = stops.length - 1;
+          const st = stops[i], prev = stops[(i - 1 + stops.length) % stops.length];
+          const k = t - starts[i];
+          // Each stop starts by travelling from the last one, so the loop closes on itself.
+          const s = p.move === 'spring' ? spring(k, Math.min(st.len, beat * 1.2), p.bounce) : glide(k / (st.len * 0.8));
+          const cx = lerp(prev.x, st.x, s), cy = lerp(prev.y, st.y, s);
+          const z = Math.exp(lerp(Math.log(prev.z), Math.log(st.z), s));
+          for (const pc of pieces) {
+            const w = pc.w * z, h = pc.h * z;
+            const x = W / 2 + (pc.x - cx) * z - w / 2, y = H / 2 + (pc.y - cy) * z - h / 2;
+            show(pc.it, x < W && y < H && x + w > 0 && y + h > 0);
+            setRect(pc.it, x, y, w, h);
+          }
+          return {};
+        },
+      };
+    },
+  },
+
+  open: {
+    label: 'Open',
+    controls: [
+      { type: 'range', key: 'size', label: 'Tile', min: 10, max: 60, step: 1, unit: '%' },
+      { type: 'seg', key: 'spot', label: 'Spot', options: [['centre', 'Centre'], ['wander', 'Wander']] },
+      { type: 'seg', key: 'fit', label: 'Fit', options: [['auto', 'Auto'], ['fill', 'Fill']] },
+      { type: 'seg', key: 'show', label: 'Holds', options: [[1, '1'], [2, '2'], [4, '4']] },
+      { type: 'seg', key: 'wait', label: 'Tile waits', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'seg', key: 'open', label: 'Opens in', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'corner', label: 'Corner', min: 0, max: 60, step: 1 },
+      { type: 'range', key: 'bounce', label: 'Bounce', min: 0, max: 1, step: 0.05 },
+    ],
+    note: 'Each piece holds the next one as a small tile, which opens to fill the frame. The last opens back into image 01, so it loops.',
+    layout({ p, beat }) {
+      if (!media.length) return null;
+      const n = media.length;
+      const A = Number(p.show) * beat, B = Number(p.wait) * beat, O = Number(p.open) * beat;
+      const L = A + B + O;
+      const its = media.map((m) => makeItem(m, 1));
+      const box = Math.min(W, H) * p.size / 100;
+      const rnd = mulberry(11 + n);
+      const tiles = media.map((m) => {
+        const [w, h] = contain(m.aspect, box, box);
+        let x = (W - w) / 2, y = (H - h) / 2;
+        if (p.spot === 'wander') {
+          const mg = Math.min(W, H) * 0.08;
+          x = mg + rnd() * Math.max(0, W - 2 * mg - w);
+          y = mg + rnd() * Math.max(0, H - 2 * mg - h);
+        }
+        return { x, y, w, h };
+      });
+      // Where each piece ends up: filling the frame, or whole on the ground if a fill would crop it hard.
+      const fillsFrame = media.map((m) => p.fit === 'fill' || fills(m));
+      const ends = media.map((m, i) => {
+        if (fillsFrame[i]) return { x: 0, y: 0, w: W, h: H };
+        const [w, h] = contain(m.aspect, W, H);
+        return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+      });
+      // A piece shown whole opens on a plate of its own ground, so the last piece never shows round it.
+      const plates = media.map((m, i) => {
+        if (fillsFrame[i]) return null;
+        const pl = makeItem(null, 1);
+        pl.material.uniforms.color.value.set(m.edgeFlat ? m.edge : state.ground);
+        return pl;
+      });
+      const shape = (it, i, w, h) => {
+        if (fillsFrame[i]) setCover(it, Math.max(w, 1), Math.max(h, 1));
+        else it.material.uniforms.crop.value.set(0, 0, 1, 1);
+      };
+      const full = (it, i) => {
+        if (plates[i]) { show(plates[i], true); plates[i].renderOrder = 1; plates[i].material.uniforms.radius.value = 0; setRect(plates[i], 0, 0, W, H); }
+        show(it, true);
+        it.renderOrder = 2;
+        it.material.uniforms.radius.value = 0;
+        const e = ends[i];
+        setRect(it, e.x, e.y, e.w, e.h);
+        shape(it, i, e.w, e.h);
+      };
+      const groundOf = (i) => (!fillsFrame[i] && media[i].edgeFlat ? { ground: media[i].edge } : {});
+      return {
+        duration: n === 1 ? A : n * L,
+        hide() { its.forEach((it) => show(it, false)); plates.forEach((pl) => pl && show(pl, false)); },
+        update(t) {
+          its.forEach((it) => show(it, false));
+          plates.forEach((pl) => pl && show(pl, false));
+          if (n === 1) { full(its[0], 0); return groundOf(0); }
+          const i = Math.min(n - 1, Math.floor(t / L)), k = t - i * L, j = (i + 1) % n;
+          full(its[i], i);
+          if (k >= A) {
+            const it = its[j], tl = tiles[j];
+            const s = k >= A + B ? spring(k - A - B, O, p.bounce) : 0;
+            const e = ends[j];
+            const w = lerp(tl.w, e.w, s), h = lerp(tl.h, e.h, s);
+            const pl = plates[j];
+            if (pl) {
+              show(pl, true);
+              pl.renderOrder = 3;
+              pl.material.uniforms.radius.value = lerp(p.corner, 0, clamp(s));
+              setRect(pl, lerp(tl.x, 0, s), lerp(tl.y, 0, s), Math.max(lerp(tl.w, W, s), 0), Math.max(lerp(tl.h, H, s), 0));
+            }
+            show(it, true);
+            it.renderOrder = 4;
+            it.material.uniforms.radius.value = pl ? 0 : lerp(p.corner, 0, clamp(s));
+            setRect(it, lerp(tl.x, e.x, s), lerp(tl.y, e.y, s), Math.max(w, 0), Math.max(h, 0));
+            shape(it, j, w, h);
+          }
+          return groundOf(i);
         },
       };
     },
@@ -1396,6 +1840,7 @@ function sections() {
   const fam = FAMILIES[state.family];
   return [
     { controls: [{ type: 'seg', key: 'family', big: true, options: Object.entries(FAMILIES).map(([k, f]) => [k, f.label]) }] },
+    { title: 'Presets', controls: [{ type: 'presets', key: 'presets' }] },
     { title: 'Canvas', controls: [
       { type: 'seg', key: 'ratio', label: 'Size', options: Object.keys(RATIOS).map((r) => [r, r]) },
       { type: 'colour', key: 'ground', label: 'Ground' },
@@ -1458,7 +1903,7 @@ function setVal(scope, key, v, type) {
 
 // ── Reset ──────────────────────────────────────────
 const same = (a, b) => String(a) === String(b);
-function sectionKeys(s) { return s.controls.filter((c) => c.type !== 'logo').map((c) => c.key).filter((k) => k !== 'family'); }
+function sectionKeys(s) { return s.controls.filter((c) => c.type !== 'logo' && c.type !== 'presets').map((c) => c.key).filter((k) => k !== 'family'); }
 function isDefault(s) {
   const base = s.scope ? DEFAULTS[s.scope] : DEFAULTS;
   return sectionKeys(s).every((k) => same(getVal(s.scope, k), base[k]));
@@ -1474,6 +1919,12 @@ let resetButtons = [];
 function refreshResets() {
   for (const [b, s] of resetButtons) b.disabled = isDefault(s);
   $('reset-all').disabled = sections().every(isDefault);
+  markPresets();
+}
+// The preset you're on stays marked until you change something.
+function markPresets() {
+  const now = JSON.stringify(state);
+  document.querySelectorAll('.chip').forEach((ch) => ch.classList.toggle('on', JSON.stringify(presets[ch.dataset.i]?.settings) === now));
 }
 $('reset-all').onclick = () => {
   const family = state.family;
@@ -1575,6 +2026,45 @@ function control(c, scope) {
     queueMicrotask(markAny);
     row.append(label, sw);
     queueMicrotask(mark);
+  } else if (c.type === 'presets') {
+    const box = document.createElement('div');
+    if (presets.length) {
+      const list = document.createElement('div');
+      list.className = 'chips';
+      presets.forEach((pr, i) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip'; chip.dataset.i = i;
+        const use = document.createElement('button');
+        use.textContent = pr.name; use.title = 'Use this look';
+        use.onclick = () => { loadSettings(pr.settings); save(); renderInspector(); rebuild(); };
+        const del = document.createElement('button');
+        del.className = 'chip-x'; del.textContent = '×'; del.title = `Delete ${pr.name}`;
+        del.onclick = () => { presets.splice(i, 1); savePresets(); renderInspector(); };
+        chip.append(use, del);
+        list.append(chip);
+      });
+      box.append(list);
+    }
+    const form = document.createElement('form');
+    form.className = 'save-row';
+    const name = document.createElement('input');
+    name.className = 'text'; name.placeholder = 'Name this look'; name.maxLength = 40;
+    const go = document.createElement('button');
+    go.className = 'mini'; go.type = 'submit'; go.textContent = 'Save';
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const nm = name.value.trim();
+      if (!nm) { name.focus(); return; }
+      const settings = structuredClone(state);
+      const at = presets.findIndex((x) => x.name.toLowerCase() === nm.toLowerCase());
+      if (at >= 0) presets[at].settings = settings; else presets.push({ name: nm, settings });
+      savePresets();
+      renderInspector();
+    };
+    form.append(name, go);
+    box.append(form);
+    row.style.gridTemplateColumns = '1fr';
+    row.append(box);
   }
   return row;
 }

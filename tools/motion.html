@@ -73,6 +73,7 @@
   }
   .top h1 em { font-style: normal; color: var(--signal); }
   .top a { color: var(--ink-soft); text-decoration: none; }
+  .top-links { display: flex; gap: 20px; align-items: center; }
   .top a:hover { color: var(--ink); }
 
   /* Side panels */
@@ -220,7 +221,9 @@
 
   /* Inspector */
   .section { padding: 16px 16px 18px; border-bottom: 1px solid var(--line); }
-  .section > .label { display: block; margin-bottom: 12px; color: var(--ink); }
+  .sec-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .sec-title .label { color: var(--ink); }
+  .sec-title .linkish[disabled] { visibility: hidden; }
   .row { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 30px; }
   .row + .row { margin-top: 6px; }
   .row > span { color: var(--ink-soft); }
@@ -244,12 +247,12 @@
   .seg button {
     flex: 1;
     font: inherit;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--ink-soft);
     background: transparent;
     border: 0;
     border-radius: 2px;
-    padding: 6px 6px;
+    padding: 6px 2px;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -334,7 +337,10 @@
 <div class="app">
   <header class="top">
     <h1>motion<em>.</em></h1>
-    <a class="label" href="/">All tools</a>
+    <nav class="top-links">
+      <button class="linkish" id="reset-all">Reset all</button>
+      <a class="label" href="/">All tools</a>
+    </nav>
   </header>
 
   <aside class="side left">
@@ -1219,14 +1225,44 @@ function sections() {
 }
 
 function getVal(scope, key) { return scope ? state[scope][key] : state[key]; }
-function setVal(scope, key, v) {
+function setVal(scope, key, v, type) {
   if (scope) state[scope][key] = v; else state[key] = v;
   save();
+  refreshResets();
   if (key === 'family') { renderInspector(); rebuild(); return; }
   if (!scope && GLOBAL_LIVE.has(key)) { if (key === 'format') { renderInspector(); updateExportButton(); } return; }
   rebuild();
-  if (scope || key === 'ratio') renderInspector();
+  // Sliders and text never change which controls show, so the panel stays put while you drag.
+  if ((scope && type === 'seg') || key === 'ratio') renderInspector();
 }
+
+// ── Reset ──────────────────────────────────────────
+const same = (a, b) => String(a) === String(b);
+function sectionKeys(s) { return s.controls.map((c) => c.key).filter((k) => k !== 'family'); }
+function isDefault(s) {
+  const base = s.scope ? DEFAULTS[s.scope] : DEFAULTS;
+  return sectionKeys(s).every((k) => same(getVal(s.scope, k), base[k]));
+}
+function resetSection(s) {
+  const base = s.scope ? DEFAULTS[s.scope] : DEFAULTS;
+  for (const k of sectionKeys(s)) { if (s.scope) state[s.scope][k] = base[k]; else state[k] = base[k]; }
+  save();
+  renderInspector();
+  rebuild();
+}
+let resetButtons = [];
+function refreshResets() {
+  for (const [b, s] of resetButtons) b.disabled = isDefault(s);
+  $('reset-all').disabled = sections().every(isDefault);
+}
+$('reset-all').onclick = () => {
+  const family = state.family;
+  for (const k of Object.keys(DEFAULTS)) state[k] = structuredClone(DEFAULTS[k]);
+  state.family = family;
+  save();
+  renderInspector();
+  rebuild();
+};
 
 function control(c, scope) {
   const row = document.createElement('div');
@@ -1241,11 +1277,17 @@ function control(c, scope) {
     const num = document.createElement('input');
     num.className = 'num'; num.value = v;
     num.title = c.unit || '';
-    r.oninput = () => { num.value = r.value; setVal(scope, c.key, Number(r.value)); };
+    r.oninput = () => { num.value = r.value; setVal(scope, c.key, Number(r.value), 'range'); };
     num.onchange = () => {
       const x = clamp(Number(num.value) || 0, c.min, c.max);
-      num.value = x; r.value = x; setVal(scope, c.key, x);
+      num.value = x; r.value = x; setVal(scope, c.key, x, 'range');
     };
+    // Double-click a slider to put it back.
+    r.ondblclick = () => {
+      const x = (scope ? DEFAULTS[scope] : DEFAULTS)[c.key];
+      num.value = x; r.value = x; setVal(scope, c.key, x, 'range');
+    };
+    r.title = 'Double-click to reset';
     row.append(label, r, num);
   } else if (c.type === 'seg') {
     const seg = document.createElement('div');
@@ -1257,7 +1299,7 @@ function control(c, scope) {
       b.onclick = () => {
         seg.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
         b.classList.add('on');
-        setVal(scope, c.key, typeof val === 'number' ? val : val);
+        setVal(scope, c.key, val, 'seg');
       };
       seg.append(b);
     }
@@ -1268,7 +1310,7 @@ function control(c, scope) {
     if (c.multiline) t.rows = 2;
     t.value = v;
     let timer;
-    t.oninput = () => { clearTimeout(timer); timer = setTimeout(() => setVal(scope, c.key, t.value), 160); };
+    t.oninput = () => { clearTimeout(timer); timer = setTimeout(() => setVal(scope, c.key, t.value, 'text'), 160); };
     row.append(label, t);
   } else if (c.type === 'colour') {
     const sw = document.createElement('div');
@@ -1279,10 +1321,10 @@ function control(c, scope) {
     for (const g of GROUNDS) {
       const b = document.createElement('button');
       b.className = 'swatch'; b.style.background = g; b.dataset.c = g; b.title = g;
-      b.onclick = () => { setVal(scope, c.key, g); pick.value = g; mark(); };
+      b.onclick = () => { setVal(scope, c.key, g, 'colour'); pick.value = g; mark(); };
       sw.append(b);
     }
-    pick.oninput = () => { setVal(scope, c.key, pick.value); mark(); };
+    pick.oninput = () => { setVal(scope, c.key, pick.value, 'colour'); mark(); };
     const any = document.createElement('label');
     any.className = 'swatch any';
     any.title = 'Any colour';
@@ -1302,13 +1344,21 @@ function renderInspector() {
   const box = $('inspector');
   const scrollTop = box.scrollTop;
   box.replaceChildren();
+  resetButtons = [];
   for (const s of sections()) {
     const sec = document.createElement('div');
     sec.className = 'section';
     if (s.title) {
+      const row = document.createElement('div');
+      row.className = 'sec-title';
       const h = document.createElement('span');
       h.className = 'label'; h.textContent = s.title;
-      sec.append(h);
+      const b = document.createElement('button');
+      b.className = 'linkish'; b.textContent = 'Reset';
+      b.onclick = () => resetSection(s);
+      resetButtons.push([b, s]);
+      row.append(h, b);
+      sec.append(row);
     }
     const p = s.scope ? state[s.scope] : state;
     for (const c of s.controls) {
@@ -1332,6 +1382,7 @@ function renderInspector() {
     box.append(sec);
   }
   box.scrollTop = scrollTop;
+  refreshResets();
   updateExportButton();
 }
 

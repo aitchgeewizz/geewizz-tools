@@ -479,6 +479,59 @@ function staggered(u, mv, rank = 0, ranks = 1, stagger = 0, snap = 0.6) {
   return ease((u - d) / Math.max(1e-4, mv - spread), snap);
 }
 
+// Pace for the families that step through cards. Even: every step holds, then moves one card and
+// lands on the beat. Rush: a couple of single steps, then a run that picks up speed through several
+// cards and slows to land on the last, like a speed ramp. Lengths come in beats; the last hold
+// stretches so the loop runs to whole bars.
+const PACE_CONTROLS = [
+  { type: 'seg', key: 'pace', label: 'Pace', options: [['even', 'Even'], ['rush', 'Rush']] },
+  { type: 'range', key: 'run', label: 'Rush through', min: 3, max: 12, step: 1, unit: 'cards', show: (p) => p.pace === 'rush' },
+];
+// count: cards to step through before the loop comes back round. len, mv: a single step and its
+// move, in beats. perCard: beats a run spends on each card it passes.
+function phrase(count, { pace = 'even', run = 5, len, mv, perCard = 0.45, beat }) {
+  mv = Math.min(mv, len);
+  const hold = len - mv, R = Math.max(2, Math.round(run));
+  const units = pace === 'rush' ? Math.floor(count / (2 + R)) : 0;
+  const moves = [];
+  if (!units) for (let k = 0; k < count; k++) moves.push({ n: 1, len, mv });
+  else {
+    let rest = count - 2 * units;
+    for (let u = 0; u < units; u++) {
+      const r = Math.round(rest / (units - u));
+      rest -= r;
+      moves.push({ n: 1, len, mv }, { n: 1, len, mv });
+      const rm = Math.max(2, r * perCard);
+      moves.push({ n: r, len: hold + rm, mv: rm });
+    }
+  }
+  const beats = moves.reduce((a, m) => a + m.len, 0);
+  moves[moves.length - 1].len += Math.ceil(beats / 4 - 1e-6) * 4 - beats;
+  let start = 0, base = 0;
+  const list = moves.map((m) => {
+    const o = { n: m.n, base, start, len: m.len * beat, mv: m.mv * beat };
+    start += o.len; base += m.n;
+    return o;
+  });
+  return {
+    duration: start,
+    // Where we are: the move we're in, cards already passed, and how far into the move (below 0 while holding).
+    at(t) {
+      let i = 0;
+      while (i < list.length - 1 && t >= list[i + 1].start) i++;
+      const m = list[i];
+      return { i, n: m.n, base: m.base, u: t - m.start - (m.len - m.mv), mv: m.mv, hold: m.len - m.mv, run: m.n > 1 };
+    },
+    // How far through the cards, as one number. A run eases in and out more gently, so it reads as a ramp.
+    pos(t, snap) {
+      const s = this.at(t);
+      return s.base + (s.u > 0 ? s.n * ease(s.u / s.mv, s.run ? snap * 0.5 : snap) : 0);
+    },
+  };
+}
+// A lens for the 3D families. Wider shows more depth.
+const LENS_CONTROL = { type: 'range', key: 'lens', label: 'Lens', min: 15, max: 90, step: 1, unit: '°' };
+
 function mulberry(seed) {
   return () => {
     seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
@@ -500,27 +553,47 @@ const DEFAULTS = {
   caption: '',
   titleAt: 'end',
   titleBeats: 4,
+  v: 2,
   tiltX: 0, tiltY: 0, fov: 30, push: 0,
   grain: 0.18, grainSize: 1.5, halftone: 0, dotSize: 9, dither: 0, blur: 0.5,
   format: 'mp4', scale: 1, fps: 30,
-  mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', snap: 0.6 },
+  mosaic: { columns: 4, gap: 12, margin: 12, corner: 0, arrange: 'mix', order: 'scatter', arrive: 'cut', pace: 4, hold: 8, ending: 'open', snap: 0.45 },
   cuts: { beats: 1, leadHold: 4, fit: 'auto', margin: 120, frameGround: 'work', shot: 'push', pushAmount: 6 },
   match: { size: 56, align: 'box', beats: 1, ground: 'work' },
-  rows: { count: 3, land: 'centre', arrive: 'room', beats: 1, hold: 4, axis: 'auto', match: 'edges', sit: 'line', gap: 24, margin: 48, snap: 0.6 },
+  rows: { count: 3, land: 'centre', arrive: 'room', beats: 1, hold: 4, axis: 'auto', match: 'edges', sit: 'line', gap: 24, margin: 48, snap: 0.45 },
   artboard: { paper: 'grid', cell: 36, lines: 0.6, gap: 1, margin: 2, order: 'order', arrive: 'cut', beats: 0.5, hold: 8, ending: 'cut' },
-  wall: { columns: 4, zoom: 78, fit: 'auto', gap: 40, path: 'snake', beats: 2, move: 1, snap: 0.6, arc: 50, swing: 10, wide: 'on' },
-  open: { size: 28, tile: 'frame', spot: 'centre', show: 2, wait: 1, open: 1, snap: 0.6, depth: 'through', corner: 0 },
-  ticker: { rows: 3, ratio: '4:5', size: 26, gap: 16, motion: 'step', beats: 1, snap: 0.6, stagger: 0.3, dir: 'alt', angle: -8, tilt: 0 },
-  ring: { ratio: '4:5', size: 30, gap: 28, beats: 2, snap: 0.6, dir: 'left', tilt: 16, fade: 0.5 },
-  strip: { ratio: '4:5', size: 50, angle: 62, spacing: 16, depth: 36, beats: 1, snap: 0.6, fade: 0.4 },
-  stack: { ratio: '4:5', size: 50, count: 5, depth: 30, rise: 16, exit: 'drop', beats: 1, snap: 0.6, stagger: 0.5 },
-  wheel: { ratio: '4:5', size: 40, spread: 22, radius: 220, beats: 1, snap: 0.6, dir: 'left' },
+  wall: { columns: 4, zoom: 78, fit: 'auto', gap: 40, path: 'snake', beats: 4, move: 2, snap: 0.45, arc: 50, swing: 10, wide: 'on' },
+  open: { size: 28, tile: 'frame', spot: 'centre', show: 2, wait: 1, open: 1, pace: 'rush', run: 5, snap: 0.45, depth: 'through', corner: 0 },
+  ticker: { rows: 3, ratio: '4:5', size: 30, gap: 16, motion: 'step', beats: 2, pace: 'rush', run: 4, snap: 0.45, stagger: 0.3, dir: 'alt', angle: -8, tilt: 34, lens: 50 },
+  ring: { ratio: '4:5', size: 46, gap: 28, view: 'inside', beats: 2, pace: 'rush', run: 4, snap: 0.45, dir: 'left', tilt: 6, fade: 0.5, lens: 60 },
+  strip: { ratio: '4:5', size: 56, angle: 58, spacing: 22, depth: 70, tilt: 8, beats: 2, pace: 'rush', run: 5, snap: 0.45, fade: 0.55, lens: 55 },
+  stack: { ratio: '4:5', size: 50, count: 5, depth: 30, rise: 16, exit: 'drop', beats: 2, snap: 0.45, stagger: 0.5 },
+  wheel: { ratio: '4:5', size: 40, spread: 22, radius: 220, beats: 2, pace: 'rush', run: 5, snap: 0.45, dir: 'left' },
   overlay: { logoPos: 'tr', logoSize: 12, ink: 'auto', text: '', textPos: 'bl', textSize: 1.8, textFont: 'mono', frame: 0, frameColour: '#0b0b0b', frameCorner: 0 },
 };
 const STORE = 'geewizz-motion-settings';
 const state = structuredClone(DEFAULTS);
 // Put saved settings over the defaults, so settings added later still get a value.
+// Defaults that changed in version 2 (slower, softer moves). A saved value still on the old
+// default moves to the new one; anything you set yourself stays.
+const V1_DEFAULTS = {
+  mosaic: { snap: 0.6 }, rows: { snap: 0.6 },
+  wall: { beats: 2, move: 1, snap: 0.6 },
+  open: { snap: 0.6 },
+  ticker: { beats: 1, snap: 0.6, tilt: 0, size: 26 },
+  ring: { snap: 0.6, tilt: 16, size: 30 },
+  strip: { beats: 1, snap: 0.6, depth: 36, fade: 0.4, angle: 62, spacing: 16, size: 50 },
+  stack: { beats: 1, snap: 0.6 },
+  wheel: { beats: 1, snap: 0.6 },
+};
 function loadSettings(saved) {
+  saved = structuredClone(saved || {});
+  if (!(saved.v >= 2)) {
+    for (const [f, keys] of Object.entries(V1_DEFAULTS)) {
+      for (const [k, v] of Object.entries(keys)) if (saved[f] && String(saved[f][k]) === String(v)) delete saved[f][k];
+    }
+  }
+  saved.v = DEFAULTS.v;
   for (const k of Object.keys(DEFAULTS)) {
     state[k] = structuredClone(DEFAULTS[k]);
     if (!(k in saved) || typeof saved[k] !== typeof DEFAULTS[k]) continue;
@@ -1356,7 +1429,7 @@ const FAMILIES = {
       { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 240, step: 2 },
       { type: 'seg', key: 'path', label: 'Route', options: [['snake', 'Next door'], ['jump', 'Jump across']] },
       { type: 'seg', key: 'beats', label: 'Beats each', options: [[1, '1'], [2, '2'], [4, '4']] },
-      { type: 'seg', key: 'move', label: 'Move in', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'seg', key: 'move', label: 'Move in', options: [[0.5, '½'], [1, '1'], [1.5, '1½'], [2, '2'], [3, '3']] },
       { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
       { type: 'range', key: 'arc', label: 'Pull back', min: 0, max: 100, step: 1, unit: '%' },
       { type: 'range', key: 'swing', label: 'Swing', min: 0, max: 30, step: 1, unit: '°' },
@@ -1389,7 +1462,7 @@ const FAMILIES = {
       }
       const stops = route.map((i) => ({ x: pieces[i].x, y: pieces[i].y, z: zFill, len }));
       if (p.wide === 'on' && n > 1) {
-        stops.push({ x: wallW / 2, y: wallH / 2, z: Math.min(zFill, 0.88 * Math.min(W / wallW, H / wallH)), len: len * 2 });
+        stops.push({ x: wallW / 2, y: wallH / 2, z: Math.min(zFill, 0.88 * Math.min(W / wallW, H / wallH)), len: Math.max(len, 4 * beat) });
       }
       const starts = stops.map((_, i) => stops.slice(0, i).reduce((s, st) => s + st.len, 0));
       const duration = stops.reduce((s, st) => s + st.len, 0);
@@ -1430,6 +1503,7 @@ const FAMILIES = {
       { type: 'range', key: 'size', label: 'Tile', min: 10, max: 60, step: 1, unit: '%' },
       { type: 'seg', key: 'tile', label: 'Tile shape', options: [['frame', 'Frame'], ['own', 'Its own']] },
       { type: 'seg', key: 'spot', label: 'Spot', options: [['centre', 'Centre'], ['wander', 'Wander']] },
+      ...PACE_CONTROLS,
       { type: 'seg', key: 'show', label: 'Holds', options: [[1, '1'], [2, '2'], [4, '4']] },
       { type: 'seg', key: 'wait', label: 'Tile waits', options: [[0.5, '½'], [1, '1'], [2, '2']] },
       { type: 'seg', key: 'open', label: 'Opens in', options: [[0.5, '½'], [1, '1'], [2, '2']] },
@@ -1437,12 +1511,11 @@ const FAMILIES = {
       { type: 'seg', key: 'depth', label: 'Camera', options: [['through', 'Push through'], ['still', 'Still']] },
       { type: 'range', key: 'corner', label: 'Corner', min: 0, max: 60, step: 1 },
     ],
-    note: 'Each piece holds the next as a small tile, which opens on the beat to fill the frame. Its own keeps each piece\'s outline and opens it until it covers the frame. Nothing ever sits in bars. The last opens back into image 01, so it loops.',
+    note: 'Each piece holds the next as a small tile, which opens on the beat to fill the frame. Rush speeds up through several pieces, one opening straight into the next, then slows to land. Nothing ever sits in bars. The last opens back into image 01, so it loops.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const n = media.length;
-      const A = Number(p.show) * beat, B = Number(p.wait) * beat, O = Number(p.open) * beat;
-      const L = A + B + O;
+      const A = Number(p.show), B = Number(p.wait), O = Number(p.open);
       const its = media.map((m) => makeItem(m, 1));
       const box = Math.min(W, H) * p.size / 100;
       const shape = (m) => (p.tile === 'own' ? m.aspect : W / H);
@@ -1499,21 +1572,27 @@ const FAMILIES = {
         const w = r.w * s, h = r.h * s;
         return { x: W / 2 + (r.x + r.w / 2 - W / 2) * s - w / 2, y: H / 2 + (r.y + r.h / 2 - H / 2) * s - h / 2, w, h };
       };
+      // A run gives each piece about two thirds of a beat, so the fastest still reads as pictures.
+      const ph = n > 1 ? phrase(n, { pace: p.pace, run: p.run, len: A + B + O, mv: O, perCard: 0.7, beat }) : null;
       return {
-        duration: n === 1 ? A : n * L,
+        duration: ph ? ph.duration : A * beat,
         hide() { its.forEach((it) => show(it, false)); plates.forEach((pl) => pl && show(pl, false)); },
         update(t) {
           its.forEach((it) => show(it, false));
           plates.forEach((pl) => pl && show(pl, false));
-          if (n === 1) { draw(0, ends[0], 1, 0); return {}; }
-          const i = Math.min(n - 1, Math.floor(t / L)), k = t - i * L, j = (i + 1) % n;
-          // The open lands on the beat that starts the next piece's turn.
-          const s = k >= A + B ? ease((k - A - B) / O, p.snap) : 0;
-          // Push through: the camera eases in on the piece it holds, then flies on as the next opens over it.
-          draw(i, scaled(ends[i], 1 + lift * Math.min(1, k / (A + B)) + through * s), 1, 0);
-          if (k >= A) {
-            const tl = tiles[j], e = ends[j];
-            draw(j, { x: lerp(tl.x, e.x, s), y: lerp(tl.y, e.y, s), w: lerp(tl.w, e.w, s), h: lerp(tl.h, e.h, s) }, 3, lerp(p.corner, 0, s));
+          if (!ph) { draw(0, ends[0], 1, 0); return {}; }
+          const st = ph.at(t);
+          const pos = ph.pos(t, p.snap);
+          const i = Math.min(n - 1, Math.floor(pos + 1e-6) - 0), s = clamp(pos - i);
+          const cur = wrap(i, n), nxt = wrap(i + 1, n);
+          // The piece on screen eases in a touch while it holds; the camera flies on as the next opens over it.
+          const held = st.u <= 0 && i === st.base ? clamp((st.hold + st.u) / Math.max(1e-4, st.hold)) : 0;
+          draw(cur, scaled(ends[cur], 1 + lift * held + through * s), 1, 0);
+          // The next piece shows as a tile while it waits, then opens. In a rush it opens straight away.
+          const waiting = st.u > -B * beat;
+          if (s > 0 || waiting) {
+            const tl = tiles[nxt], e = ends[nxt];
+            draw(nxt, { x: lerp(tl.x, e.x, s), y: lerp(tl.y, e.y, s), w: lerp(tl.w, e.w, s), h: lerp(tl.h, e.h, s) }, 3, lerp(p.corner, 0, s));
           }
           return {};
         },
@@ -1523,42 +1602,48 @@ const FAMILIES = {
 
   ticker: {
     label: 'Ticker',
+    lens: true,
     controls: [
       { type: 'seg', key: 'rows', label: 'Rows', options: [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']] },
       { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
       { type: 'range', key: 'size', label: 'Size', min: 10, max: 80, step: 1, unit: '%' },
       { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 120, step: 2 },
       { type: 'seg', key: 'motion', label: 'Move', options: [['step', 'Step'], ['glide', 'Glide']] },
-      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      ...PACE_CONTROLS.map((c) => ({ ...c, show: (p) => p.motion === 'step' && (!c.show || c.show(p)) })),
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2'], [4, '4']] },
       { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05, show: (p) => p.motion === 'step' },
       { type: 'range', key: 'stagger', label: 'Stagger', min: 0, max: 1, step: 0.05, show: (p) => p.motion === 'step' && p.rows > 1 },
       { type: 'seg', key: 'dir', label: 'Direction', options: [['alt', 'Alternate'], ['same', 'One way']] },
       { type: 'range', key: 'angle', label: 'Angle', min: -30, max: 30, step: 1, unit: '°' },
-      { type: 'range', key: 'tilt', label: 'Tilt', min: 0, max: 60, step: 1, unit: '°' },
+      { type: 'range', key: 'tilt', label: 'Lay back', min: 0, max: 70, step: 1, unit: '°' },
+      LENS_CONTROL,
     ],
-    note: 'Rows of cards run past like a ticker. Step moves every row on one card a beat, landing on it; Glide runs them at an even speed. Every piece is cropped to the same card.',
+    note: 'Rows of cards laid back on a floor, running past like a ticker. Step moves each row a card at a time, landing on the beat; Rush speeds a run through, then slows. Glide runs them at an even speed.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const [w, h] = cardSize(p.ratio, p.size);
       const rowsN = Number(p.rows), pitch = w + p.gap;
       const ang = p.angle * Math.PI / 180, tilt = p.tilt * Math.PI / 180;
-      // Enough cards in each row to run off both sides however the ticker is turned.
-      const span = (W * Math.abs(Math.cos(ang)) + H * Math.abs(Math.sin(ang))) * (1 + p.tilt / 40);
+      // Enough cards in each row to run off both sides however the ticker is turned and laid back.
+      const span = (W * Math.abs(Math.cos(ang)) + H * Math.abs(Math.sin(ang))) * (1 + p.tilt / 25);
       const off = Math.max(1, Math.round(media.length / rowsN));
-      const rows = Array.from({ length: rowsN }, (_, r) => deck(Math.ceil(span / pitch) + 3, r * off, Number(p.beats)));
+      const rows = Array.from({ length: rowsN }, (_, r) => deck(Math.ceil(span / pitch) + 4, r * off));
       const K = rows[0].length;
       const rig = makeRig();
       const cards = rows.map((list) => list.map((m) => makeCard(m, rig, w, h)));
-      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.7;
+      const b = Number(p.beats);
+      const ph = phrase(K, { pace: p.pace, run: p.run, len: b, mv: Math.min(b, 1.5) * 0.8, beat });
+      const all = cards.flat();
       return {
-        duration: K * step,
-        hide() { cards.flat().forEach((it) => show(it, false)); },
+        duration: ph.duration,
+        hide() { all.forEach((it) => show(it, false)); },
         update(t) {
           rig.rotation.set(-tilt, 0, ang);
-          const { i, u } = stepWindow(t, step, mv);
+          const st = ph.at(t);
           cards.forEach((row, r) => {
             const dir = p.dir === 'alt' && r % 2 ? -1 : 1;
-            const pos = p.motion === 'glide' ? t / step : i + staggered(u, mv, r, rowsN, p.stagger, p.snap);
+            const f = st.u > 0 ? staggered(st.u, st.mv, r, rowsN, p.stagger, st.run ? p.snap * 0.5 : p.snap) : 0;
+            const pos = p.motion === 'glide' ? (K * t) / ph.duration : st.base + st.n * f;
             const y = ((rowsN - 1) / 2 - r) * (h + p.gap);
             row.forEach((it, c) => {
               const rel = wrap(c - dir * pos + K / 2, K) - K / 2;
@@ -1566,6 +1651,9 @@ const FAMILIES = {
               place(it, rel * pitch, y, 0, w, h);
             });
           });
+          // Cards further off on the floor sink toward the ground.
+          depthSort(all);
+          for (const it of all) sink(it, clamp(-it.matrixWorld.elements[14] / (H * 2.2)) * 0.8);
           return {};
         },
       };
@@ -1574,40 +1662,49 @@ const FAMILIES = {
 
   ring: {
     label: 'Ring',
+    lens: true,
     controls: [
+      { type: 'seg', key: 'view', label: 'Camera', options: [['inside', 'Inside'], ['outside', 'Outside']] },
       { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
       { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
       { type: 'range', key: 'gap', label: 'Gap', min: 0, max: 160, step: 2 },
+      ...PACE_CONTROLS,
       { type: 'seg', key: 'beats', label: 'Beats each', options: [[1, '1'], [2, '2'], [4, '4']] },
       { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
       { type: 'seg', key: 'dir', label: 'Turns', options: [['left', 'Left'], ['right', 'Right']] },
       { type: 'range', key: 'tilt', label: 'Tilt', min: -30, max: 30, step: 1, unit: '°' },
       { type: 'range', key: 'fade', label: 'Depth', min: 0, max: 1, step: 0.05 },
+      LENS_CONTROL,
     ],
-    note: 'Your pieces stand in a ring that turns one card on the beat, bringing each round to the front. Depth sinks the cards at the back toward the ground.',
+    note: 'Your pieces stand in a ring that turns a card at a time, landing on the beat. Inside puts the camera in the middle, so the ring wraps round you; Outside watches it turn from in front. Depth sinks the far cards toward the ground.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const [w, h] = cardSize(p.ratio, p.size);
-      const list = deck(10, 0, Number(p.beats)), K = list.length;
+      const inside = p.view === 'inside';
+      const list = deck(inside ? 14 : 10), K = list.length;
       const R = (K * (w + p.gap)) / (2 * Math.PI);
       const rig = makeRig();
       const cards = list.map((m) => makeCard(m, rig, w, h, true));
-      const step = Number(p.beats) * beat, mv = Math.min(step, beat * 1.5) * 0.8;
+      const b = Number(p.beats);
+      const ph = phrase(K, { pace: p.pace, run: p.run, len: b, mv: Math.min(b, 2) * 0.8, perCard: 0.4, beat });
       const sgn = p.dir === 'left' ? 1 : -1;
       return {
-        duration: K * step,
+        duration: ph.duration,
         hide() { cards.forEach((it) => show(it, false)); },
         update(t) {
-          // Turn the ring about its own middle, and keep the whole ring centred in the frame.
           const a = p.tilt * Math.PI / 180;
           rig.rotation.set(a, 0, 0);
-          rig.position.set(0, R * Math.sin(a) * 0.5, -R * Math.cos(a));
-          const { i, u } = stepWindow(t, step, mv);
-          const pos = i + (u > 0 ? ease(u / mv, p.snap) : 0);
+          // Inside: the ring's middle sits just behind the camera and the cards face in, so the
+          // front card is at full size and the rest curve round past the edges of the frame.
+          // Outside: the ring turns about its own middle, centred in the frame.
+          if (inside) rig.position.set(0, 0, R);
+          else rig.position.set(0, R * Math.sin(a) * 0.5, -R * Math.cos(a));
+          const pos = ph.pos(t, p.snap);
           cards.forEach((it, c) => {
             const phi = sgn * (c - pos) * (2 * Math.PI / K);
             show(it, true);
-            place(it, R * Math.sin(phi), 0, R * Math.cos(phi), w, h, 0, phi, 0);
+            if (inside) place(it, R * Math.sin(phi), 0, -R * Math.cos(phi), w, h, 0, -phi, 0);
+            else place(it, R * Math.sin(phi), 0, R * Math.cos(phi), w, h, 0, phi, 0);
             sink(it, p.fade * 0.85 * (1 - Math.cos(phi)) / 2);
           });
           depthSort(cards);
@@ -1619,39 +1716,51 @@ const FAMILIES = {
 
   strip: {
     label: 'Strip',
+    lens: true,
     controls: [
       { type: 'seg', key: 'ratio', label: 'Cards', options: CARD_RATIOS },
       { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
       { type: 'range', key: 'angle', label: 'Turn', min: 0, max: 85, step: 1, unit: '°' },
       { type: 'range', key: 'spacing', label: 'Spacing', min: 4, max: 80, step: 1, unit: '%' },
-      { type: 'range', key: 'depth', label: 'Set back', min: 0, max: 100, step: 1, unit: '%' },
-      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      { type: 'range', key: 'depth', label: 'Set back', min: 0, max: 150, step: 1, unit: '%' },
+      { type: 'range', key: 'tilt', label: 'Camera height', min: -20, max: 30, step: 1, unit: '°' },
+      ...PACE_CONTROLS,
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2'], [4, '4']] },
       { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
-      { type: 'range', key: 'fade', label: 'Depth', min: 0, max: 1, step: 0.05 },
+      { type: 'range', key: 'fade', label: 'Shade', min: 0, max: 1, step: 0.05 },
+      LENS_CONTROL,
     ],
-    note: 'A strip of cards: the one in front faces you, the rest stand turned either side. It steps one card on the beat.',
+    note: 'A strip of cards in real depth: the one in front faces you, the rest stand turned in either side and fall away into the distance, darker as they turn from the light. It steps a card at a time on the beat; Rush runs through several and slows to land.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const [w, h] = cardSize(p.ratio, p.size);
-      const list = deck(15, 0, Number(p.beats)), K = list.length;
-      const cards = list.map((m) => makeCard(m, null, w, h));
+      const list = deck(17), K = list.length;
+      const rig = makeRig();
+      const cards = list.map((m) => makeCard(m, rig, w, h));
       const th = p.angle * Math.PI / 180, back = (p.depth / 100) * w;
-      // The first card either side clears the front one; the rest stack in at the spacing.
-      const first = w / 2 + (w / 2) * Math.cos(th) + w * 0.06, gap = (p.spacing / 100) * w;
-      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.75;
+      // The first card either side clears the front one; the rest stack in at the spacing and
+      // keep falling away, so the strip runs off into the distance rather than lying flat.
+      const first = w / 2 + (w / 2) * Math.cos(th) + w * 0.08, gap = (p.spacing / 100) * w;
+      const b = Number(p.beats);
+      const ph = phrase(K, { pace: p.pace, run: p.run, len: b, mv: Math.min(b, 1.5) * 0.8, beat });
       return {
-        duration: K * step,
+        duration: ph.duration,
         hide() { cards.forEach((it) => show(it, false)); },
         update(t) {
-          const { i, u } = stepWindow(t, step, mv);
-          const pos = i + (u > 0 ? ease(u / mv, p.snap) : 0);
+          // Camera height: look down on the strip (or up at it) about the front card.
+          rig.rotation.set(p.tilt * Math.PI / 180, 0, 0);
+          const pos = ph.pos(t, p.snap);
           cards.forEach((it, c) => {
-            const d = wrap(c - pos + K / 2, K) - K / 2, a = Math.min(1, Math.abs(d)), sg = Math.sign(d);
-            const x = sg * (a * first + Math.max(0, Math.abs(d) - 1) * gap);
-            show(it, true);
-            place(it, x, 0, -back * a, w, h, 0, sg * th * a, 0);
-            sink(it, p.fade * Math.min(1, Math.abs(d) / 4));
-            it.renderOrder = 100 - Math.abs(d);
+            const d = wrap(c - pos + K / 2, K) - K / 2, ad = Math.abs(d), a = Math.min(1, ad), sg = Math.sign(d);
+            const far = Math.max(0, ad - 1);
+            const x = sg * (a * first + far * gap);
+            const z = -back * a - far * gap * 0.6;
+            show(it, ad < K / 2 - 0.5);
+            // Side cards turn their faces in toward the middle.
+            place(it, x, 0, z, w, h, 0, -sg * th * a, 0);
+            // Light from the front: a card darkens as it turns away, and a little more with distance.
+            sink(it, p.fade * (0.75 * (1 - Math.cos(th * a)) + 0.06 * far));
+            it.renderOrder = 100 - ad;
           });
           return {};
         },
@@ -1680,7 +1789,7 @@ const FAMILIES = {
       const list = deck(count + 1, 0, Number(p.beats)), K = list.length;
       const cards = list.map((m) => makeCard(m, null, w, h));
       const zs = (p.depth / 100) * h, ys = (p.rise / 100) * h;
-      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.8;
+      const step = Number(p.beats) * beat, mv = Math.min(step, beat * 1.5) * 0.8;
       return {
         duration: K * step,
         hide() { cards.forEach((it) => show(it, false)); },
@@ -1719,26 +1828,27 @@ const FAMILIES = {
       { type: 'range', key: 'size', label: 'Size', min: 15, max: 80, step: 1, unit: '%' },
       { type: 'range', key: 'spread', label: 'Spread', min: 6, max: 40, step: 1, unit: '°' },
       { type: 'range', key: 'radius', label: 'Radius', min: 60, max: 400, step: 5, unit: '%' },
-      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2']] },
+      ...PACE_CONTROLS,
+      { type: 'seg', key: 'beats', label: 'Beats each', options: [[0.5, '½'], [1, '1'], [2, '2'], [4, '4']] },
       { type: 'range', key: 'snap', label: 'Snap', min: 0, max: 1, step: 0.05 },
       { type: 'seg', key: 'dir', label: 'Turns', options: [['left', 'Left'], ['right', 'Right']] },
     ],
-    note: 'Your pieces fan round a wheel with its hub below the frame. It turns one card on the beat, and the card at the top stands straight.',
+    note: 'Your pieces fan round a wheel with its hub below the frame. It turns a card at a time on the beat, and the card at the top stands straight. Rush spins it through several and slows to land.',
     layout({ p, beat }) {
       if (!media.length) return null;
       const [w, h] = cardSize(p.ratio, p.size);
       const sp = p.spread * Math.PI / 180;
-      const list = deck(Math.ceil((2 * Math.PI) / sp), 0, Number(p.beats)), K = list.length;
+      const list = deck(Math.ceil((2 * Math.PI) / sp)), K = list.length;
       const R = (p.radius / 100) * h;
       const cards = list.map((m) => makeCard(m, null, w, h));
-      const step = Number(p.beats) * beat, mv = Math.min(step, beat) * 0.75;
+      const b = Number(p.beats);
+      const ph = phrase(K, { pace: p.pace, run: p.run, len: b, mv: Math.min(b, 1.5) * 0.8, beat });
       const sgn = p.dir === 'left' ? 1 : -1;
       return {
-        duration: K * step,
+        duration: ph.duration,
         hide() { cards.forEach((it) => show(it, false)); },
         update(t) {
-          const { i, u } = stepWindow(t, step, mv);
-          const pos = i + (u > 0 ? ease(u / mv, p.snap) : 0);
+          const pos = ph.pos(t, p.snap);
           cards.forEach((it, c) => {
             const d = wrap(c - pos + K / 2, K) - K / 2, phi = sgn * d * sp;
             show(it, Math.abs(phi) < Math.PI);
@@ -2409,9 +2519,9 @@ function update(t) {
   finish.uniforms.ground.value.set(ground);
   updateOverlay(ground);
   world.rotation.set(THREE.MathUtils.degToRad(state.tiltX) + (turn?.x || 0), THREE.MathUtils.degToRad(state.tiltY) + (turn?.y || 0), turn?.z || 0);
-  camera.fov = state.fov;
+  camera.fov = FAMILIES[state.family].lens ? state[state.family].lens : state.fov;
   camera.aspect = W / H;
-  camDist = (H / 2) / Math.tan(THREE.MathUtils.degToRad(state.fov / 2));
+  camDist = (H / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   camera.position.set(0, 0, camDist * (1 - (state.push / 100) * (t / total)));
   camera.near = camDist / 100; camera.far = camDist * 10;
   camera.updateProjectionMatrix();
@@ -2734,7 +2844,7 @@ function sections() {
     { title: 'Camera', controls: [
       { type: 'range', key: 'tiltX', label: 'Tilt X', min: -60, max: 60, step: 1, unit: '°' },
       { type: 'range', key: 'tiltY', label: 'Tilt Y', min: -60, max: 60, step: 1, unit: '°' },
-      { type: 'range', key: 'fov', label: 'Lens', min: 10, max: 90, step: 1, unit: '°' },
+      { type: 'range', key: 'fov', label: 'Lens', min: 10, max: 90, step: 1, unit: '°', show: () => !FAMILIES[state.family].lens },
       { type: 'range', key: 'push', label: 'Push in', min: 0, max: 40, step: 1, unit: '%' },
     ] },
     { title: 'Finish', controls: [
